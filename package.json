@@ -1,0 +1,41 @@
+{
+  "name": "hack-setup",
+  "version": "0.1.0",
+  "description": "Turn two markdown files into a self-running hackathon repo: message board, task backlog, prerequisite tracking, agent responders, and an automatic PR pipeline.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mateootero-diaz/hack-setup"
+  },
+  "homepage": "https://github.com/mateootero-diaz/hack-setup#readme",
+  "bugs": {
+    "url": "https://github.com/mateootero-diaz/hack-setup/issues"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "bin": {
+    "hack-setup": "bin/hack-setup.js"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "templates/",
+    "examples/",
+    "GUIDE.md",
+    "README.md",
+    "SKILL.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "hackathon",
+    "github",
+    "agents",
+    "automation",
+    "cli"
+  ]
+}
