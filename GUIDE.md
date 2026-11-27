@@ -65,25 +65,25 @@ Three rules hold everywhere:
 
 ## Quick start
 
-For agent-led setup, tell your agent: `Run npx hack-setup skill and follow it to set up owner/repo`. Setup starts at Part A of the skill, preserves existing inputs, and requires plan approval before GitHub changes and separate permission before pushing.
+For agent-led setup, tell your agent: `Run npx team-repo-setup skill and follow it to set up owner/repo`. The npm package is `team-repo-setup`; the CLI command and installed skill name remain `hack-setup`. Setup starts at Part A of the skill, preserves existing inputs, and requires plan approval before GitHub changes and separate permission before pushing.
 
 ```bash
 # 1. In a fresh clone of your team repo
-npx hack-setup init            # writes starter PROJECT.md and HACKATHON.md
+npx team-repo-setup init       # writes starter PROJECT.md and HACKATHON.md
 $EDITOR PROJECT.md HACKATHON.md
 
 # 2. Preview, then create everything
-npx hack-setup plan            # changes nothing
-npx hack-setup apply --repo your-org/your-repo
+npx team-repo-setup plan       # changes nothing
+npx team-repo-setup apply --repo your-org/your-repo
 git add -A && git commit -m "hack-setup" && git push
 
 # 3. Each teammate, in their own terminal(s)
-npx hack-setup doctor
+npx team-repo-setup doctor
 tools/task next
 tools/task claim 12
 cd "$(tools/wt 12-map-view)"
-npx hack-setup work -- claude      # or codex, aider, droid, gemini, ...
-npx hack-setup respond             # in a second split, tab, or window
+npx team-repo-setup work -- claude  # or codex, aider, droid, gemini, ...
+npx team-repo-setup respond         # in a second split, tab, or window
 ```
 
 `apply` asks for confirmation, needs an explicit `--repo`, and is idempotent. Running it again reuses existing labels, milestones, and issues (matched by a hidden key in each issue body), and never overwrites files you edited unless you pass `--force`.

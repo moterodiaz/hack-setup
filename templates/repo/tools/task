@@ -356,7 +356,7 @@ cmd_secret() {
 # ---------------------------------------------------------------- fill
 cmd_fill() {
   local cli
-  if command -v hack-setup >/dev/null 2>&1; then cli="hack-setup"; else cli="npx --yes hack-setup"; fi
+  if command -v hack-setup >/dev/null 2>&1; then cli="hack-setup"; else cli="npx --yes team-repo-setup"; fi
   # shellcheck disable=SC2086
   $cli apply --only tasks --repo "$REPO" --dir "$HK_ROOT" --yes
 }

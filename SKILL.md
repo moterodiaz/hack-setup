@@ -7,12 +7,14 @@ description: Set up and work in a hackathon repository managed by hack-setup. Us
 
 hack-setup turns `PROJECT.md` and `HACKATHON.md` into a GitHub task backlog, a pinned message board issue, prerequisite issues per sponsor integration, CI, and a review, fix, and merge pipeline. It works with any agent and any terminal. It needs bash, git, and an authenticated `gh`. The full guide is `GUIDE.md` in the package.
 
+The npm package is `team-repo-setup`; use `npx team-repo-setup` without installing globally. The CLI command and installed skill name remain `hack-setup`.
+
 For any request to set up a repository, always start at Part A, even when no input files exist. Use Part B only for work in an already configured repository, and Part C only when invoked as a responder.
 
 ## A. Setting up a repository
 
 1. Confirm you are in a clone of the team's repository and ask the user for the `owner/name` to use. Never guess it.
-2. Read any existing `PROJECT.md` and `HACKATHON.md` first. If either is missing, run `npx hack-setup init` without `--force`: preserve the existing file and create only the missing starter. Do not replace the user's inputs with examples.
+2. Read any existing `PROJECT.md` and `HACKATHON.md` first. If either is missing, run `npx team-repo-setup init` without `--force`: preserve the existing file and create only the missing starter. Do not replace the user's inputs with examples.
    Interview the user in short rounds (2–4 focused questions at a time), using existing answers instead of asking again:
    - Product: what are we building, for whom, and what is the smallest useful demo?
    - Team and ownership: names, GitHub logins, roles, owned paths, shared contracts, and hot files.
@@ -23,10 +25,10 @@ For any request to set up a repository, always start at Part A, even when no inp
    - Automation: reviewer, fixer, merge method, retry limits, schedules, responder CLI, and polling interval.
    Summarize each round and update the inputs with the user's answers. Ask about unresolved items rather than silently inventing decisions.
 3. Never write a credential value into any file. Integrations list secret names only.
-4. Run `npx hack-setup plan` and fix every reported error. Show the user the plan summary.
-5. Require explicit approval of the plan before any GitHub changes, including issues, labels, milestones, settings, and protection. Only after approval, run `npx hack-setup apply --repo owner/name`. Do not use `--yes` to bypass approval. Add `--no-protect` if the user does not want repository settings or branch protection changed. Do not pass `--force` unless the user asks to replace files hack-setup did not create.
+4. Run `npx team-repo-setup plan` and fix every reported error. Show the user the plan summary.
+5. Require explicit approval of the plan before any GitHub changes, including issues, labels, milestones, settings, and protection. Only after approval, run `npx team-repo-setup apply --repo owner/name`. Do not use `--yes` to bypass approval. Add `--no-protect` if the user does not want repository settings or branch protection changed. Do not pass `--force` unless the user asks to replace files hack-setup did not create.
 6. Review the generated diff with the user and agree on the branch and commit. Obtain explicit permission before pushing; approval of the setup plan is not push permission. Never push by default.
-7. Run `npx hack-setup doctor` and report missing items, including repository secrets by name (`BOT_PUSH_TOKEN`, reviewer or fixer keys, integration secrets). Tell integration owners to store values with `tools/task secret NAME` and to run `tools/task verify KEY`.
+7. Run `npx team-repo-setup doctor` and report missing items, including repository secrets by name (`BOT_PUSH_TOKEN`, reviewer or fixer keys, integration secrets). Tell integration owners to store values with `tools/task secret NAME` and to run `tools/task verify KEY`.
 
 ## B. Working as a worker agent
 

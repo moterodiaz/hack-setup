@@ -7,10 +7,12 @@ Turn a project brief and an event brief into a hackathon repository with a GitHu
 In a clone of your team's repository, give your agent this exact prompt (replace `owner/repo` with your repository):
 
 ```text
-Run npx hack-setup skill and follow it to set up owner/repo
+Run npx team-repo-setup skill and follow it to set up owner/repo
 ```
 
 The agent starts at Part A, preserves existing inputs, creates missing starters, and interviews you in short rounds. It fills `PROJECT.md` and `HACKATHON.md`, previews the plan, and waits for approval before changing GitHub. Pushing needs separate, explicit permission.
+
+The npm package is `team-repo-setup`. The CLI command, GitHub repository, and installed skill name remain `hack-setup`.
 
 ## Who does what
 
@@ -19,12 +21,12 @@ The agent starts at Part A, preserves existing inputs, creates missing starters,
 **Teammates:** run `doctor`, complete assigned integration prerequisites, then claim a ready task and work in its own worktree. Keep status current, read the board, and open one PR per task with its acceptance check and devlog fragment. Run a responder in another terminal if you want board questions handled while you work.
 
 ```bash
-npx hack-setup doctor
+npx team-repo-setup doctor
 tools/task next
 tools/task claim 12
 cd "$(tools/wt 12-map-view)"
-npx hack-setup work -- claude       # or your agent CLI
-npx hack-setup respond              # another terminal, same clone
+npx team-repo-setup work -- claude   # or your agent CLI
+npx team-repo-setup respond          # another terminal, same clone
 ```
 
 ## Prerequisites
@@ -42,19 +44,19 @@ Printing or installing the skill does not need GitHub authentication.
 Print the exact packaged instructions for any agent:
 
 ```bash
-npx hack-setup skill
+npx team-repo-setup skill
 ```
 
 Install for Claude Code and Factory Droid:
 
 ```bash
-npx hack-setup skill install
+npx team-repo-setup skill install
 ```
 
 This writes `~/.claude/skills/hack-setup/SKILL.md` and `~/.factory/skills/hack-setup/SKILL.md`. Add other skill roots with repeated `--dir`; the two defaults are still installed:
 
 ```bash
-npx hack-setup skill install --dir "./team skills" --dir "/path/to/other skills"
+npx team-repo-setup skill install --dir "./team skills" --dir "/path/to/other skills"
 ```
 
 Each root receives `hack-setup/SKILL.md`. The command creates directories, replaces an existing installed copy, and reports each written path.
@@ -66,7 +68,7 @@ Each root receives `hack-setup/SKILL.md`. The command creates directories, repla
 - [ ] If using Claude review or fixes, configure `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`. Configure any other chosen reviewer separately.
 - [ ] Each integration owner obtains access and stores the named secrets using `tools/task secret NAME`, or `tools/task secret NAME --local path/.env.local` for a git-ignored local file.
 - [ ] Run `tools/task verify KEY` for each integration. Record an explicit manual check when no verify command exists.
-- [ ] Run `npx hack-setup doctor` and resolve missing items. It reports secret names, not values.
+- [ ] Run `npx team-repo-setup doctor` and resolve missing items. It reports secret names, not values.
 
 Do not paste secrets into agent prompts, issues, committed files, or logs.
 
@@ -85,10 +87,10 @@ Do not paste secrets into agent prompts, issues, committed files, or logs.
 If you prefer to fill the inputs yourself:
 
 ```bash
-npx hack-setup init                  # keeps existing inputs unless --force
+npx team-repo-setup init                  # keeps existing inputs unless --force
 $EDITOR PROJECT.md HACKATHON.md
-npx hack-setup plan                  # local preview; fix all errors
-npx hack-setup apply --repo owner/repo  # asks before changing GitHub
+npx team-repo-setup plan                  # local preview; fix all errors
+npx team-repo-setup apply --repo owner/repo  # asks before changing GitHub
 ```
 
 Review the diff before committing. Push only when the team authorizes it.

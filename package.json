@@ -1,5 +1,5 @@
 {
-  "name": "hack-setup",
+  "name": "team-repo-setup",
   "version": "0.1.0",
   "description": "Turn two markdown files into a self-running hackathon repo: message board, task backlog, prerequisite tracking, agent responders, and an automatic PR pipeline.",
   "license": "MIT",

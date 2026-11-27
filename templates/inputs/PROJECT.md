@@ -1,7 +1,7 @@
 # Project: <Project name>
 
 <!-- hack-setup input. Fill each section; keep the headings. Tables and "- Key: value" bullets are parsed.
-     See examples/PROJECT.md in the hack-setup package for a complete example. -->
+     See examples/PROJECT.md in the team-repo-setup npm package for a complete example. -->
 
 ## Brief
 

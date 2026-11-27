@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const pkg = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const packageName = JSON.parse(fs.readFileSync(path.join(pkg, 'package.json'), 'utf8')).name;
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hack-setup-pack-'));
 const home = path.join(root, 'isolated home');
 fs.mkdirSync(home);
@@ -36,10 +37,12 @@ try {
   fs.mkdirSync(repo);
   run('git', ['init', '-q', '-b', 'main'], repo);
   run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', path.join(root, packed.filename)], repo);
-  const installed = path.join(repo, 'node_modules/hack-setup');
+  const installed = path.join(repo, 'node_modules', packageName);
   for (const p of expected) assert.deepEqual(fs.readFileSync(path.join(installed, p)), fs.readFileSync(path.join(pkg, p)));
   const cli = path.join(repo, 'node_modules/.bin/hack-setup');
   assert.equal(run(cli, ['skill'], repo), fs.readFileSync(path.join(pkg, 'SKILL.md'), 'utf8'));
+  assert.equal(run('npx', ['--offline', packageName, 'skill'], repo),
+    fs.readFileSync(path.join(pkg, 'SKILL.md'), 'utf8'));
   run(cli, ['init'], repo);
   fs.writeFileSync(path.join(repo, 'PROJECT.md'), 'Keep my project\n');
   fs.unlinkSync(path.join(repo, 'HACKATHON.md'));

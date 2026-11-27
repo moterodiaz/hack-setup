@@ -1,7 +1,7 @@
 # Hackathon: <Event name>
 
 <!-- hack-setup input. Never put credential values here; only secret NAMES.
-     See examples/HACKATHON.md in the hack-setup package for a complete example. -->
+     See examples/HACKATHON.md in the team-repo-setup npm package for a complete example. -->
 
 ## Channels
 
