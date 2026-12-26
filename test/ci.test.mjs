@@ -40,15 +40,25 @@ function done(repo, sha) {
 }
 
 test('plan tests the areas that got or lost a file, and all areas when it cannot see what changed', async (t) => {
-  const repo = await newRepo(t, { files: { 'web/map.js': 'a map\n' } });
-  repo.git('mv', 'web', 'api'); // Every row below is about this move, so the area web is tested too.
-  const { number, head: { sha: head }, base: { sha: base } } = repo.addPull();
+  // In main the area of web/ is called site, and a change of its files concerns all areas. The first pull request changes both.
+  const lists = (area, hot) => ({ '.hack/hot.tsv': hot,
+    '.hack/areas.tsv': `api\tapi/\ttrue\n${area}\tweb/\ttrue\nml\tml/\ttrue\ndocs\tdocs/\t\n` });
+  const repo = await newRepo(t, { files: { 'web/map.js': 'a map\n', ...lists('site', 'web/\thot\n') } });
+  repo.git('mv', 'web', 'api'); // Every row but the last two is about this move, so the area web is tested too.
+  const files = { ...lists('web', ''), '.hack/team.tsv': '', '.github/hack/route.sh': 'exit 1\n' };
+  const { number, head: { sha: head }, base: { sha: base } } = repo.addPull({ branch: 'move', files });
   // The commit of a fork is not in the checkout: GitHub has it as refs/pull/N/head, and a private repository asks for a login.
   const inOrigin = (...args) => repo.git('--git-dir', repo.bare, ...args).out.trim();
   const fork = inOrigin('commit-tree', `${head}^{tree}`, '-p', base, '-m', 'from a fork');
   const other = repo.addPull({ head: { sha: fork, ref: 'patch-1', repo: { full_name: 'someone/pantry' } } }).number;
   inOrigin('update-ref', `refs/pull/${other}/head`, fork);
-  const all = ['contracts', 'api', 'web', 'ml', 'infra', 'docs'];
+  // With these two the lists of main count: one is in conflict with the branch that it is for, and one deletes a list.
+  const change = { 'web/map.js': 'another map\n' };
+  const clash = repo.addPull({ base: { ref: 'move' }, files: { ...change, ...lists('maps', '') } });
+  repo.git('rm', '-q', '.hack/hot.tsv');
+  const noHot = repo.addPull({ files: change });
+  const all = ['api', 'web', 'ml', 'docs'];
+  const inMain = ['api', 'site', 'ml'];
   const rows = [
     // Event and its values, commit to test, commit to merge into it, areas, status
     [{ EVENT: 'pull_request', PR: number, HEAD_SHA: head, BASE_REF: 'main' }, base, head, ['api', 'web'], [`pending: testing with main ${base}`]],
@@ -57,17 +67,36 @@ test('plan tests the areas that got or lost a file, and all areas when it cannot
     [{ EVENT: 'push', GITHUB_SHA: head, BEFORE: base }, head, '', ['api', 'web'], []],
     [{ EVENT: 'push', GITHUB_SHA: head, BEFORE: '0'.repeat(40) }, head, '', all, []],
     [{ EVENT: 'push', GITHUB_SHA: head, BEFORE: 'f'.repeat(40) }, head, '', all, []],
+    [{ EVENT: 'workflow_dispatch', PR: clash.number }, head, clash.head.sha, inMain, [`pending: re-testing with move ${head}`]],
+    [{ EVENT: 'workflow_dispatch', PR: noHot.number }, base, noHot.head.sha, inMain, [`pending: re-testing with main ${base}`]],
   ];
   for (const [env, ref, merge, areas, status] of rows) {
     const what = JSON.stringify(env);
     reset(repo);
+    // GitHub checks out the default branch for a run that somebody started, and the change for all others.
+    const checkout = env.EVENT === 'workflow_dispatch' ? base : head;
+    repo.git('checkout', '-qf', checkout);
     const run = ci(repo, ['plan', env.PR || ''], { ...env, GIT_TRACE2: '1' });
     assert.equal(run.code, 0, `${what}: ${run.err}`);
     assert.deepEqual(run.outputs, [`ref=${ref}`, `merge=${merge}`, `areas=${JSON.stringify(areas)}`], what);
     assert.deepEqual(done(repo, merge || head), status, what);
     const fetched = /credential\.helper=.*gh auth git-credential.* fetch -q origin refs\/pull\/(\d+)\/head/.exec(run.err);
     assert.equal(fetched?.[1], env.PR === other ? String(other) : undefined, what);
+    // The token of a started run can post statuses, so nothing but the two lists may come from a pull request.
+    assert.equal(repo.git('diff', '--name-only', checkout, '--', '.', ':!.hack/areas.tsv', ':!.hack/hot.tsv').out, '', what);
   }
+});
+
+test('plan names the areas of the default branch as it is now when a run of an older commit is started again', async (t) => {
+  const list = (area) => `${area}\tweb/\ttrue\n`;
+  const repo = await newRepo(t, { files: { '.hack/areas.tsv': list('old') } });
+  const { number, head: { sha } } = repo.addPull({ files: { 'web/map.js': 'a map\n' } });
+  fs.writeFileSync(path.join(repo.clone, '.hack/areas.tsv'), list('new'));
+  repo.git('commit', '-qam', 'rename the area');
+  assert.equal(repo.git('push', '-q', 'origin', 'main').code, 0);
+  repo.git('checkout', '-q', sha);
+  const run = ci(repo, ['plan', number], { EVENT: 'pull_request', HEAD_SHA: sha, BASE_REF: 'main' });
+  assert.deepEqual([run.code, run.outputs.at(-1)], [0, 'areas=["new"]'], run.err);
 });
 
 test('plan stops when it cannot get the commit or post its status; only the token of a fork may fail to post', async (t) => {

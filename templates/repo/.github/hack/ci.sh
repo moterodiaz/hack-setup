@@ -37,7 +37,7 @@ plan_push() {
 }
 
 plan_pull_request() { # $1 = pull request
-  local head="${HEAD_SHA:-}" base_ref="${BASE_REF:-}" base text=testing areas
+  local head="${HEAD_SHA:-}" base_ref="${BASE_REF:-}" base text=testing tree areas
   if [ "$EVENT" = workflow_dispatch ]; then
     read_pr "$1" || hk_die "cannot read pull request #$1"
     head="$PR_HEAD"
@@ -53,6 +53,12 @@ plan_pull_request() { # $1 = pull request
     # The token of a pull request from a fork can only read. Its tests run all the same.
     [ "$EVENT" = pull_request ] || hk_die "cannot post the status of $head"
     echo "::notice::could not post status (this may be a fork pull request)"
+  fi
+  # The tests run on the merged state, which can have other areas than the commit that is checked out here. Only the two lists
+  # come from there: this job has a token that can post statuses, so its scripts must stay those of the default branch.
+  # With a conflict the lists stay as they are, because the tests stop at the merge.
+  if tree="$(git merge-tree --write-tree "$base" "$head")"; then
+    git checkout -q "$tree" -- .hack/areas.tsv .hack/hot.tsv || true
   fi
   areas="$(changed_areas "$base...$head")" || hk_die "cannot read pull request diff"
   write_plan "$base" "$head" "$areas"
