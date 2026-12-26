@@ -1,0 +1,13 @@
+#!/bin/sh
+# Git SSH stub: routes git@github.com to a local bare repository.
+# Usage (via core.sshCommand): <this-script> <bare> [SSH-opts...] <host> <command>
+set -e
+bare="$1"; shift
+# The last positional argument is the git command; ignore host and options before it.
+cmd=""
+for arg in "$@"; do cmd="$arg"; done
+case "$cmd" in
+  git-upload-pack*)   exec git upload-pack  "$bare" ;;
+  git-receive-pack*)  exec git receive-pack "$bare" ;;
+  *) printf 'stub/ssh: unsupported command: %s\n' "$cmd" >&2; exit 1 ;;
+esac
