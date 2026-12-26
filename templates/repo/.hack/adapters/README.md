@@ -1,12 +1,8 @@
 # Optional context adapters
 
-The responder reads `.hack/status.md`, git state, and the `hack-setup work` session log. Those work in
-every terminal. If your terminal or agent harness can expose more, drop an executable script here.
-The responder runs each one from the active worktree and adds its output (first 4 KB, redacted) to the
-context. A failing adapter is skipped.
-
-Examples of what an adapter can print:
-- your multiplexer's "capture pane" output for the worker pane, if it has such a command
-- the tail of your agent harness's transcript file
+The responder answers from `.hack/status.md`, the git state and the shared inbox `.git/hack-setup/inbox.md`. If your
+terminal or agent can tell more, put an executable script here that prints it. The responder runs the scripts in this
+folder of the main checkout and uses the first 4 KB of each, with secrets removed. It never runs those in a worktree,
+because a branch can come from somebody else. What a script prints counts even when it fails.
 
 Adapters are local to your machine. Keep personal scripts out of git with `.git/info/exclude`.

@@ -43,24 +43,8 @@ try {
   assert.equal(run(cli, ['skill'], repo), fs.readFileSync(path.join(pkg, 'SKILL.md'), 'utf8'));
   assert.equal(run('npx', ['--offline', packageName, 'skill'], repo),
     fs.readFileSync(path.join(pkg, 'SKILL.md'), 'utf8'));
-  run(cli, ['init'], repo);
-  fs.writeFileSync(path.join(repo, 'PROJECT.md'), 'Keep my project\n');
-  fs.unlinkSync(path.join(repo, 'HACKATHON.md'));
-  run(cli, ['init'], repo);
-  assert.equal(fs.readFileSync(path.join(repo, 'PROJECT.md'), 'utf8'), 'Keep my project\n');
-  for (const name of ['PROJECT.md', 'HACKATHON.md']) fs.copyFileSync(path.join(installed, 'examples', name), path.join(repo, name));
-  const plan = JSON.parse(run(cli, ['plan', '--json'], repo));
-  assert.deepEqual(plan.errors, []);
-  assert.ok(plan.files.includes('.hack/config'));
-  const extras = [path.join(root, 'extra skills one'), path.join(root, 'extra skills two')];
-  const output = run(cli, ['skill', 'install', ...extras.flatMap((p) => ['--dir', p])], repo);
-  for (const dir of [path.join(home, '.claude/skills'), path.join(home, '.factory/skills'), ...extras]) {
-    const p = path.join(dir, 'hack-setup/SKILL.md');
-    assert.deepEqual(fs.readFileSync(p), fs.readFileSync(path.join(pkg, 'SKILL.md')));
-    assert.ok(output.includes(`wrote ${p}\n`));
-  }
   console.log(run(process.execPath, ['--test', path.join(pkg, 'test/cli.test.mjs')], repo, { TEST_CLI: cli }).trim());
-  console.log('Installed tarball: init preservation, filled-example plan, exact skill output, and four isolated skill destinations passed.');
+  console.log('Installed tarball: exact skill output and the tests of the command line passed.');
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }

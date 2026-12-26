@@ -1,0 +1,31 @@
+# Everything the pipeline wants to know about one pull request. pr_facts in pr-lib.sh asks for it.
+query($o:String!,$r:String!,$n:Int!,$reviewer:String!) {
+  repository(owner:$o,name:$r) {
+    pullRequest(number:$n) {
+      state isDraft mergedAt title body mergeable reviewDecision headRefOid headRefName baseRefName
+      baseRef { target { oid } }
+      author { __typename login } authorAssociation
+      headRepository { nameWithOwner }
+      labels(first:100) { nodes { name } }
+      reviewThreads(first:100) { pageInfo { hasNextPage } nodes {
+        id isResolved path line originalLine
+        comments(first:20) { nodes { author { __typename login } authorAssociation diffHunk body createdAt } }
+      } }
+      latestOpinionatedReviews(first:20, writersOnly:true) { nodes {
+        state submittedAt commit { oid } author { __typename login }
+      } }
+      files(first:100) { nodes { path changeType } pageInfo { hasNextPage } }
+      reviews(last:50, author:$reviewer) { nodes { author { __typename login } commit { oid } body } }
+      comments(last:100) { pageInfo { hasPreviousPage } nodes { author { __typename login } authorAssociation body createdAt } }
+      commits(last:1) { nodes { commit { oid
+        checkSuites(last:100) { pageInfo { hasPreviousPage } nodes {
+          conclusion workflowRun { databaseId event workflow { databaseId name } }
+        } }
+        statusCheckRollup { contexts(first:100) { pageInfo { hasNextPage } nodes {
+          ... on CheckRun { name conclusion startedAt isRequired(pullRequestNumber:$n) checkSuite { workflowRun { databaseId } } }
+          ... on StatusContext { context state description targetUrl createdAt isRequired(pullRequestNumber:$n) }
+        } } }
+      } } }
+    }
+  }
+}

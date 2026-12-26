@@ -3,14 +3,6 @@
 <!-- Example input for hack-setup. Every sponsor and team here is fictional.
      Never put credential values in this file, only their names. -->
 
-## Channels
-
-| Channel | Where | Use |
-|---|---|---|
-| Team chat | #team-lantern on the event chat server | Quick human coordination |
-| Message board | Pinned GitHub issue (created by hack-setup) | Agent claims, questions, handoffs |
-| Mentors | #mentors on the event chat server | Sponsor and mentor help |
-
 ## Sponsor tracks
 
 | Track | Sponsor | Criteria | Integrations |
@@ -36,6 +28,7 @@
   - Run `tools/task secret NORTHWIND_MAPS_KEY --local web/.env.local`
 - Verify: `curl -fsS -o /dev/null -H "Authorization: Bearer $NORTHWIND_MAPS_KEY" https://api.northwind-maps.example/v1/ping`
 - Mock: web/map/mock-tiles.ts serves static tiles when the key is missing
+- Docs: https://docs.northwind-maps.example/tiles
 
 ### llm
 - Name: Quillstack AI API
@@ -64,21 +57,21 @@
 
 | Milestone | When |
 |---|---|
-| Phase 1 | 2026-03-14T18:00:00Z |
-| Phase 2 | 2026-03-15T09:00:00Z |
-| Submission | 2026-03-15T15:00:00Z |
+| Phase 1 | 2027-03-14T18:00:00-04:00 |
+| Phase 2 | 2027-03-15T09:00:00-04:00 |
+| Submission | 2027-03-15T15:00:00-04:00 |
 
 ## Automation
 
-- Reviewer: greptile
+- Reviewer: claude
 - Fixer: claude
 - Merge method: squash
-- Max fix attempts: 5
+- Max fix attempts: 3
 - Stale claim hours: 3
 - Sweep cron: */15 * * * *
 - Summary cron: 0 */3 * * *
 
 ## Responder
 
-- Agent command: claude -p
+<!-- Agent command defaults to: claude -p --restricted --tools "Read,Glob,Grep" --strict-mcp-config -->
 - Poll minutes: 4

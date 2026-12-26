@@ -1,0 +1,837 @@
+#!/usr/bin/env node
+// A pretend GitHub behind the command line of `gh`. Its memory is one JSON file (STUB_GH_STATE); branches, commits and files
+// are in a real bare git repository (gitDir in that file). It refuses what GitHub refuses, because scripts rely on that.
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { parseArgs } from 'node:util';
+
+function stop(message) {
+  process.stderr.write(`${message}\n`);
+  process.exit(1);
+}
+
+const stateFile = process.env.STUB_GH_STATE || stop('stub gh: STUB_GH_STATE is required');
+
+// --- memory ---
+const readState = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+const writeState = (memory) => fs.writeFileSync(stateFile, JSON.stringify(memory, null, 2));
+
+// Is the process whose number is in the lock file still running?
+function isHeld(lock) {
+  try {
+    return process.kill(Number(fs.readFileSync(lock, 'utf8')), 0);
+  } catch (error) {
+    return error.code !== 'ESRCH';
+  }
+}
+
+// One request at a time. The lock of a process that was killed is removed.
+function locked(work) {
+  const lock = `${stateFile}.lock`;
+  for (let i = 0; i < 500; i++) {
+    try {
+      fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      if (!isHeld(lock)) fs.rmSync(lock, { force: true });
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      continue;
+    }
+    try {
+      return work();
+    } finally {
+      fs.rmSync(lock);
+    }
+  }
+  throw new Error('state lock timeout');
+}
+
+// --- the password for git ---
+// After `gh auth setup-git`, git asks with lines key=value on stdin and gets the token. This needs no permission of a job.
+function answerGit(operation) {
+  if (operation !== 'get') return; // store and erase do nothing
+  const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+  const { protocol, host } = Object.fromEntries(fs.readFileSync(0, 'utf8').split('\n').map((line) => line.split('=')));
+  if (protocol !== 'https' || !token) process.exit(1);
+  console.log(`protocol=https\nhost=${host}\nusername=x-access-token\npassword=${token}`);
+}
+
+if (process.argv.slice(2, 4).join(' ') === 'auth git-credential') {
+  answerGit(process.argv[4]);
+  process.exit();
+}
+
+// --- rules of GitHub Actions ---
+// Path of the API -> permission that a job needs for it: read for GET, else write. The first match counts, other paths are refused.
+const JOB_PERMISSIONS = [
+  [/\/pulls\/\d+\/merge$/, 'contents'],
+  [/\/pulls(\/|$)/, 'pull-requests'],
+  [/\/(issues|labels|milestones)(\/|$)/, 'issues'],
+  [/\/statuses\/|\/commits\/[^/]+\/status/, 'statuses'],
+  [/\/commits\/[^/]+\/check-/, 'checks'],
+  [/\/actions\/(workflows|runs|jobs)(\/|$)/, 'actions'],
+  [/\/(git|commits|contents|compare)\/|\/branches\/[^/]+$/, 'contents'],
+  [/^repos\/[^/]+\/[^/]+$/, 'metadata'],
+];
+const QUERY_PERMISSIONS = { 'pull-requests': /pullRequest/, contents: /baseRef/, checks: /checkSuites|CheckRun/,
+  statuses: /StatusContext/, actions: /workflowRun/ };
+
+function jobMay(words, granted) {
+  const may = (name, level) => granted[name] === 'write' || granted[name] === level;
+  if (words[0] === 'run') return may('actions', 'read');
+  const query = words.find((word) => word.startsWith('query='));
+  if (/^query=\s*mutation/.test(query)) return may('pull-requests', 'write');
+  if (query) return Object.entries(QUERY_PERMISSIONS).every(([name, field]) => !field.test(query) || may(name, 'read'));
+  const route = words.find((word) => /^\/?repos\//.test(word))?.replace(/^\/|\?.*/g, '') ?? '';
+  const option = words.findIndex((word) => word === '-X' || word === '--method');
+  const sends = words.some((word) => ['-f', '-F', '--field', '--raw-field', '--input'].includes(word));
+  const reads = option < 0 ? !sends : words[option + 1] === 'GET';
+  const level = reads ? 'read' : 'write';
+  if (may(JOB_PERMISSIONS.find(([path]) => path.test(route))?.[1], level)) return true;
+  // Labels and comments of a pull request need one of two permissions.
+  const number = Number(/\/issues\/(\d+)/.exec(route)?.[1]);
+  return may('pull-requests', level) && (locked(readState).pulls || []).some((pull) => pull.number === number);
+}
+
+const stepToken = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '';
+if (process.env.GITHUB_ACTIONS === 'true' && !stepToken) {
+  process.stderr.write('gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable.\n');
+  process.exit(4);
+}
+// GitHub's token for a job starts with ghs_. The token of a person or BOT_PUSH_TOKEN is not limited by the permissions of the job.
+const jobPermissions = stepToken.startsWith('ghs_') && process.env.STUB_GH_PERMISSIONS;
+if (jobPermissions && !jobMay(process.argv.slice(2), JSON.parse(jobPermissions))) {
+  // The scripts hide some of these errors, so the tests look at this list.
+  locked(() => writeState({ ...readState(), refused: [...(readState().refused || []), process.argv.slice(2, 6).join(' ')] }));
+  process.stderr.write('gh: Resource not accessible by integration (HTTP 403)\n');
+  process.stdout.write('{"message":"Resource not accessible by integration","status":"403"}\n');
+  process.exit(1);
+}
+// --- end of the rules of GitHub Actions ---
+
+// --- commands other than `gh api` ---
+const words = process.argv.slice(2);
+const commands = {
+  'auth status': () => {
+    const { user, scopes = ['gist', 'read:org', 'repo', 'workflow'] } = readState();
+    const login = process.env.STUB_GH_LOGIN || user?.login || 'nobody';
+    return `github.com\n  ✓ Logged in to github.com as ${login} (GH_TOKEN)\n  ✓ Token scopes: '${scopes.join(', ')}'\n`;
+  },
+  'run view': () => {
+    const { repo, runs = [], logs = {} } = readState();
+    const [, , id] = words;
+    const isKnown = id in logs || runs.some((run) => run.id === Number(id));
+    if (!isKnown) stop(`failed to get run: HTTP 404: Not Found (https://api.github.com/repos/${repo.full_name}/actions/runs/${id})`);
+    return logs[id] ?? '';
+  },
+};
+const command = commands[words.slice(0, 2).join(' ')];
+if (!command && words[0] !== 'api') stop(`stub gh: no command ${words.slice(0, 2).join(' ')}`);
+
+// --- what `gh api` is asked to send ---
+const valued = (short) => ({ type: 'string', short });
+const { values: options, positionals, tokens } = parseArgs({ args: command ? [] : words, allowPositionals: true, tokens: true,
+  options: { method: valued('X'), jq: valued('q'), header: valued('H'), field: valued('F'), 'raw-field': valued('f'),
+    input: { type: 'string' }, paginate: { type: 'boolean' } } });
+const readInput = (name) => fs.readFileSync(name === '-' ? 0 : name, 'utf8');
+
+// -f sends text. -F also knows true, false, null, whole numbers and @FILE.
+function typed(value) {
+  if (['true', 'false', 'null'].includes(value)) return JSON.parse(value);
+  if (/^-?\d+$/.test(value)) return Number(value);
+  return value.startsWith('@') ? readInput(value.slice(1)) : value;
+}
+
+// key[]=a adds to a list, key[name]=a to an object.
+function setField(target, key, value) {
+  const [, name, inner] = /^(.+)\[(.*)\]$/.exec(key) ?? [];
+  if (!name) target[key] = value;
+  else if (inner) (target[name] ??= {})[inner] = value;
+  else (target[name] ??= []).push(value);
+}
+
+const route = (positionals[1] ?? '').replace(/^\//, '');
+const [pathname, query] = route.split('?');
+const params = new URLSearchParams(query);
+const isGraphql = pathname === 'graphql';
+const fields = tokens.filter((token) => ['field', 'raw-field'].includes(token.name));
+const method = options.method ?? (!isGraphql && (fields.length || options.input) ? 'POST' : 'GET');
+const body = options.input ? JSON.parse(readInput(options.input)) : {};
+for (const { name, value: field } of fields) {
+  const [key, ...rest] = field.split('=');
+  const value = name === 'field' ? typed(rest.join('=')) : rest.join('=');
+  if (isGraphql && key !== 'query') (body.variables ??= {})[key] = value;
+  else if (method === 'GET' && !isGraphql) params.set(key, value);
+  else setField(body, key, value);
+}
+
+// --- the repository ---
+const EMPTY = { repo: { full_name: 'acme/pantry', default_branch: 'main' }, nextIssue: 1, nextComment: 1, calls: [], fail: [],
+  collaborators: [], labels: [], milestones: [], issues: [], pulls: [], allComments: [], statuses: {}, checks: {}, suites: {},
+  protection: {}, runs: [], reruns: [], dispatches: [], secrets: [] };
+let state;
+let me; // login of the person or bot who asks
+let branches; // name -> newest commit
+
+// Ends the request with an error of GitHub. Errors of GraphQL have no status.
+function refuse(status, message, data) {
+  throw Object.assign(new Error(message), { isRefusal: true, status, data });
+}
+const found = (thing) => thing ?? refuse(404, 'Not Found');
+
+// The form of every date on GitHub. No milliseconds: the date of BSD and fromdateiso8601 of jq refuse them.
+const utc = (date) => new Date(date).toISOString().replace(/\.\d{3}Z$/, 'Z');
+const now = () => utc(Date.now());
+const touch = (record) => Object.assign(record, { updated_at: now() });
+// GitHub takes Task and task for the same label. An issue gets it as the repository has it.
+const isLabel = (name) => (label) => label.name.toLowerCase() === name.toLowerCase();
+const asLabels = (labels = []) => labels.map((label) => {
+  const name = label.name ?? label;
+  return state.labels.find(isLabel(name)) ?? { name };
+});
+// The last item for each key: a later status or review replaces an earlier one.
+const newest = (list, keyOf) => [...new Map(list.map((item) => [keyOf(item), item])).values()];
+
+function add(list, item) {
+  list.push(item);
+  return item;
+}
+
+// With core.quotePath git would write the bytes of an umlaut as numbers.
+const git = (...args) => spawnSync('git', ['-c', 'core.quotePath=false', '--git-dir', state.gitDir, ...args], { encoding: 'utf8' });
+
+function fileOf(ref, name) {
+  const { status, stdout } = git('show', `${ref}:${name}`);
+  return status === 0 ? stdout : null;
+}
+
+// The files that a pull request changes since it left its base branch. What came to the base branch later does not count.
+// A moved file is one file under its new name. Only REST tells the old one.
+function changedFiles({ base, head }) {
+  return git('diff', `${base.ref}...${head.sha}`).stdout.split(/^diff --git /m).slice(1).map((part) => {
+    const [names, ...patch] = part.split('\n'); // "a/NAME b/NAME", with two different names when the file has moved
+    const [, from, to] = /^rename from (.+)\nrename to (.+)$/m.exec(part) ?? [];
+    return { filename: to ?? names.slice((names.length + 5) / 2), previous_filename: from, patch: patch.join('\n').trimEnd() };
+  });
+}
+
+// Gets the memory ready for a request. The heads of open pull requests follow their branches, as after a push.
+function prepare() {
+  me = state.tokens?.[process.env.GH_TOKEN] || process.env.STUB_GH_LOGIN || state.user?.login || 'nobody';
+  state.calls.push({ method, path: route, body, jq: options.jq ?? '', token: process.env.GH_TOKEN || '', login: me });
+  if (!state.gitDir) refuse(500, 'stub gh: the state has no gitDir, the bare git repository with the branches');
+  const refs = git('for-each-ref', '--format=%(refname:lstrip=2) %(objectname)', 'refs/heads').stdout;
+  branches = new Map(refs.trim().split('\n').map((line) => line.split(' ')));
+  for (const one of [...state.issues, ...state.pulls]) {
+    Object.assign(one, { assignees: [], created_at: now(), updated_at: now(), ...one, labels: asLabels(one.labels) });
+  }
+  for (const one of state.pulls) {
+    Object.assign(one, { reviews: [], reviewComments: [], threads: [], ...one });
+    const tip = branches.get(one.head.ref);
+    if (one.state !== 'open' || !tip || tip === one.head.sha) continue;
+    one.head.sha = tip;
+  }
+}
+
+// --- people ---
+const loginOf = ({ author, user }) => (author ?? user)?.login;
+const collaborators = () => state.collaborators.map((one) => (
+  typeof one === 'string' ? { login: one, permissions: { push: true, pull: true, admin: false } } : one));
+const collaborator = (login) => collaborators().find((one) => one.login === login);
+
+function association(login) {
+  if (login === state.repo.full_name.split('/')[0]) return 'OWNER';
+  return collaborator(login)?.permissions?.push ? 'COLLABORATOR' : 'NONE';
+}
+
+// REST: JSON.stringify passes each value here, and whatever has a user gets the type of that user and an association.
+function withAuthor(key, value) {
+  const login = value?.user?.login;
+  if (login === undefined) return value;
+  const type = login.endsWith('[bot]') ? 'Bot' : 'User';
+  return { author_association: association(login), ...value, user: { ...value.user, type } };
+}
+
+// GraphQL: a bot is of the type Bot, and its login has no [bot] at the end.
+function actor(login) {
+  if (!login) return null;
+  const name = login.replace(/\[bot\]$/, '');
+  return { __typename: name === login ? 'User' : 'Bot', login: name };
+}
+
+// --- issues and pull requests ---
+const byNumber = (list, number) => list.find((one) => one.number === Number(number));
+const pull = (number) => found(byNumber(state.pulls, number));
+const issue = (number) => byNumber(state.issues, number) ?? pull(number);
+const inState = (list) => list.filter((one) => ['all', one.state].includes(params.get('state') || 'open'));
+const since = (list) => list.filter((one) => !params.has('since') || one.updated_at >= params.get('since'));
+
+// Names of labels and the number of a milestone are sent, objects are answered.
+function edit(record) {
+  const { labels = record.labels, milestone, ...rest } = body;
+  Object.assign(touch(record), rest, { labels: asLabels(labels) });
+  if (milestone !== undefined) record.milestone = byNumber(state.milestones, milestone) ?? null;
+  return record;
+}
+
+// A list does not say whether a pull request can be merged.
+function inList({ mergeable, ...one }) {
+  return { ...one, html_url: `https://github.com/${state.repo.full_name}/pull/${one.number}`, merged_at: one.merged_at || null };
+}
+
+function inFull(one) {
+  return { ...inList(one), mergeable: { MERGEABLE: true, CONFLICTING: false }[mergeability(one)] ?? null };
+}
+
+// UNKNOWN: GitHub works it out in the background after a push, and no more once the pull request is merged or closed.
+function mergeability(one) {
+  if (one.merged || one.state !== 'open') return 'UNKNOWN';
+  if (['MERGEABLE', 'CONFLICTING'].includes(one.mergeable)) return one.mergeable;
+  if (one._unknownReads > 0 || !branches.has(one.base.ref) || !branches.has(one.head.ref)) return 'UNKNOWN';
+  const { status } = git('merge-tree', '--write-tree', one.base.ref, one.head.ref);
+  return ['MERGEABLE', 'CONFLICTING'][status] ?? 'UNKNOWN';
+}
+
+// --- reviews ---
+// GitHub refuses a comment on a line that the diff does not show. LEFT are the old lines, RIGHT the new ones.
+function checkPlace(files, { path: name, line, side, subject_type: subject }) {
+  const file = files.find((one) => one.filename === name);
+  if (subject === 'file' && !file) refuse(422, 'Validation Failed: file not in diff');
+  if (subject === 'file') return;
+  const hunks = [...(file?.patch ?? '').matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)];
+  const isShown = hunks.some(([, oldStart, oldCount = 1, newStart, newCount = 1]) => {
+    const [start, count] = side === 'LEFT' ? [oldStart, oldCount] : [newStart, newCount];
+    return line >= Number(start) && line < Number(start) + Number(count);
+  });
+  if (!isShown) refuse(422, 'Validation Failed: line not in diff');
+}
+
+function addReview(one, verdict, text = '', commit = one.head.sha) {
+  return add(touch(one).reviews, { id: state.nextComment++, state: verdict, body: text, author: { login: me }, user: { login: me },
+    commit_id: commit, submitted_at: now() });
+}
+
+// A comment opens a thread.
+function addComment(one, comment, commit = one.head.sha) {
+  const { path: name, line, side = 'RIGHT', body: text = '' } = comment;
+  const id = state.nextComment++;
+  add(one.threads, { id: `t-${one.number}-${one.threads.length + 1}`, path: name, line, isResolved: false,
+    comments: [{ id, author: { login: me }, body: text, createdAt: now() }] });
+  return add(touch(one).reviewComments, { id, path: name, line, side, body: text, user: { login: me }, commit_id: commit,
+    created_at: now(), updated_at: now() });
+}
+
+// The newest decision of each person. A comment is not a decision.
+function decisions(one) {
+  const isDecision = (review) => ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state?.toUpperCase());
+  return newest(one.reviews.filter(isDecision), loginOf);
+}
+
+// --- checks and the merge ---
+const checksOf = (sha) => state.checks[sha] ?? [];
+const statusesOf = (sha) => newest(state.statuses[sha] ?? [], (status) => status.context);
+
+// A required name can be a check run, a commit status or both. At least one is there, and all are green.
+function checkRequired(sha, name) {
+  const runs = checksOf(sha).filter((run) => run.name === name).map((run) => run.conclusion);
+  const results = [...runs, ...statusesOf(sha).filter((status) => status.context === name).map((status) => status.state)];
+  if (results.length === 0) refuse(405, `Required status check "${name}" is expected.`);
+  const isGreen = results.every((result) => ['success', 'neutral', 'skipped'].includes(result));
+  if (!isGreen) refuse(405, `Required status check "${name}" is failing.`);
+}
+
+const protectionOf = (one) => state.protection[one.base.ref] ?? {};
+
+// The names of the checks and statuses that the protection asks for.
+function requiredNames(one) {
+  const { contexts = [], checks = [] } = protectionOf(one).required_status_checks ?? {};
+  return [...contexts, ...checks.map((check) => check.context)];
+}
+
+function reviewDecision(one) {
+  const wanted = protectionOf(one).required_pull_request_reviews?.required_approving_review_count ?? 0;
+  const approvals = decisions(one).filter((review) => review.state.toUpperCase() === 'APPROVED').length;
+  if (approvals < wanted) return 'REVIEW_REQUIRED';
+  return wanted ? 'APPROVED' : null;
+}
+
+function checkMerge(one) {
+  if (one.state === 'closed') refuse(405, 'Pull Request is closed');
+  if (one.draft) refuse(405, 'Pull Request is in draft');
+  if (body.sha && body.sha !== one.head.sha) refuse(409, 'Head branch was modified. Review and try the merge again.');
+  for (const name of requiredNames(one)) checkRequired(one.head.sha, name);
+  if (reviewDecision(one) === 'REVIEW_REQUIRED') refuse(405, 'Missing required approvals');
+  const isOpen = one.threads.some((thread) => !thread.isResolved);
+  if (isOpen && protectionOf(one).required_conversation_resolution?.enabled) {
+    refuse(405, 'Conversation must be resolved before merging');
+  }
+}
+
+// Puts one commit with all changes of the branch on top of the base branch.
+function squash(one) {
+  const base = branches.get(one.base.ref);
+  const { status, stdout: tree } = git('merge-tree', '--write-tree', base, one.head.sha);
+  if (status !== 0) refuse(405, 'Merge conflict');
+  const person = ['-c', 'user.name=stub-gh', '-c', 'user.email=stub@example.invalid'];
+  const sha = git(...person, 'commit-tree', tree.trim(), '-p', base, '-m', one.title).stdout.trim();
+  git('update-ref', `refs/heads/${one.base.ref}`, sha);
+  if (state.repo.delete_branch_on_merge) git('update-ref', '-d', `refs/heads/${one.head.ref}`);
+  return sha;
+}
+
+// --- branch protection ---
+const SWITCHES = ['enforce_admins', 'required_conversation_resolution', 'allow_force_pushes', 'allow_deletions',
+  'required_linear_history', 'block_creations', 'lock_branch', 'allow_fork_syncing', 'require_last_push_approval'];
+
+function checkProtection() {
+  const wrong = (message) => refuse(422, `Validation Failed: ${message}`);
+  const needed = ['required_status_checks', 'enforce_admins', 'required_pull_request_reviews', 'restrictions'];
+  if (needed.some((name) => !(name in body))) wrong('missing required fields');
+  const other = SWITCHES.find((name) => ![undefined, null, true, false].includes(body[name]));
+  if (other) wrong(`${other} must be true, false, or null`);
+  const rules = body.required_status_checks ?? {};
+  if (typeof rules !== 'object' || Array.isArray(rules)) wrong('required_status_checks must be null or object');
+  if (rules.checks && rules.contexts?.length) wrong('cannot specify both checks and contexts');
+  if (rules.checks?.some((check) => check.app_id === null)) wrong('app_id must be an integer (-1 for any app), not null');
+}
+
+// Plain values are sent and objects are answered: true becomes { enabled: true }, a name { login } or { slug }.
+function protectionAnswer() {
+  const { required_status_checks: rules, required_pull_request_reviews: reviews, restrictions } = body;
+  const asObjects = (names) => names && { users: names.users?.map((login) => ({ login })),
+    teams: names.teams?.map((slug) => ({ slug })), apps: names.apps?.map((slug) => ({ slug })) };
+  const answer = {};
+  for (const name of SWITCHES) if (name in body) answer[name] = { enabled: Boolean(body[name]) };
+  if (restrictions) answer.restrictions = asObjects(restrictions);
+  if (reviews) {
+    answer.required_pull_request_reviews = { required_approving_review_count: 0, dismiss_stale_reviews: false, ...reviews,
+      dismissal_restrictions: asObjects(reviews.dismissal_restrictions) };
+  }
+  if (rules) {
+    const checks = rules.checks ?? (rules.contexts ?? []).map((context) => ({ context }));
+    answer.required_status_checks = { strict: Boolean(rules.strict), contexts: checks.map((check) => check.context),
+      checks: checks.map(({ context, app_id: app = -1 }) => ({ context, app_id: app === -1 ? null : app })) };
+  }
+  return answer;
+}
+
+// --- workflows ---
+const workflowText = (name) => fileOf(state.repo.default_branch, `.github/workflows/${name}`);
+
+// The names one step below `inputs:`. What follows with less indentation belongs to something else.
+function declaredInputs(workflow) {
+  const [, , block = ''] = /^( +)inputs:\n((?:\1 .*\n|\n)*)/m.exec(workflow.slice(workflow.indexOf('workflow_dispatch'))) ?? [];
+  const [step] = /^ */.exec(block);
+  return [...block.matchAll(new RegExp(`^${step}(\\w+):`, 'gm'))].map(([, name]) => name);
+}
+
+// --- GraphQL ---
+// The arguments of a field, `(first: 5, input: {id: $id})`, as an object: names get quotes and variables their values.
+function readArguments(text, variables) {
+  const json = text.slice(1, -1).replace(/"(?:[^"\\]|\\.)*"|\$(\w+)|(\w+)\s*:/g, (all, variable, name) => {
+    if (variable) return JSON.stringify(variables[variable] ?? null);
+    return name ? `"${name}":` : all;
+  });
+  return JSON.parse(`{${json}}`);
+}
+
+// Reads a query into a tree of { on, as, name, args, fields }. Words are `... on X`, `(arguments)`, `name`, `as: name`, `{`, `}`.
+function parseQuery(text, variables = {}) {
+  const list = text.match(/\.{3}\s*on\s+\w+|\((?:"(?:[^"\\]|\\.)*"|[^"])*?\)|(?:\w+\s*:\s*)?\w+|[^\s,]/g) ?? [];
+  list.splice(0, list.indexOf('{')); // the kind of the query and the types of its variables
+  const next = () => list.shift() ?? refuse(0, 'Parse error: the query ends too early');
+
+  function readFields() {
+    if (list[0] !== '{') return null;
+    next();
+    const fields = [];
+    for (let word = next(); word !== '}'; word = next()) {
+      const [, on] = /^\.{3}\s*on\s+(\w+)/.exec(word) ?? [];
+      const [as, name = as] = word.split(/\s*:\s*/);
+      const args = list[0]?.startsWith('(') ? readArguments(next(), variables) : {};
+      fields.push({ on, as, name, args, fields: readFields() });
+    }
+    return fields;
+  }
+
+  const fields = readFields();
+  if (list.length) refuse(0, `Parse error on "${list[0]}"`);
+  return fields;
+}
+
+// Answers what was asked for and nothing else. The nodes below are complete: a field that is not there does not exist.
+function select(node, fields) {
+  if (node === null || typeof node !== 'object') return node;
+  if (Array.isArray(node)) return node.map((item) => select(item, fields));
+  if (!fields) refuse(0, 'Field must have selections');
+  const answer = {};
+  for (const { on, as, name, args, fields: inner } of fields) {
+    if (on && on === node.__typename) Object.assign(answer, select(node, inner));
+    if (on) continue;
+    if (!Object.hasOwn(node, name)) refuse(0, `Field '${name}' doesn't exist`);
+    if (name === 'nodes') select(node.example, inner);
+    const value = typeof node[name] === 'function' ? node[name](args) : node[name];
+    answer[as] = select(value, inner);
+  }
+  return answer;
+}
+
+// The example is an item without content. It shows which fields the items have when the list is empty.
+const listOf = (items, toNode) => ({ first, last }) => {
+  const some = last ? items.slice(-last) : items.slice(0, first);
+  const isCut = some.length < items.length;
+  const pageInfo = { hasNextPage: isCut && !last, hasPreviousPage: isCut && Boolean(last) };
+  return { nodes: some.map(toNode), example: toNode({}), pageInfo };
+};
+
+const capitals = (word) => word?.toUpperCase();
+
+// GitHub gives the file of each workflow a number. Here the name of the file stands for it, or that of the workflow.
+const runNode = ({ workflow, file = workflow, run_id: id = 0, event = 'pull_request' }) => (
+  workflow ? { databaseId: id, event, workflow: { databaseId: file, name: workflow } } : null);
+
+function contextNode(one) {
+  const isRequired = ({ pullRequestNumber: number }) => requiredNames(pull(number)).includes(one.context ?? one.name);
+  if ('context' in one) {
+    return { __typename: 'StatusContext', context: one.context, state: capitals(one.state), description: one.description || '',
+      targetUrl: one.target_url || '', createdAt: one.created_at || now(), isRequired };
+  }
+  return { __typename: 'CheckRun', name: one.name, conclusion: capitals(one.conclusion) ?? null,
+    startedAt: one.started_at || now(), isRequired, checkSuite: { workflowRun: runNode(one) } };
+}
+
+// state.suites[commit] has one suite for every run of a workflow: { workflow, file, run_id, event, conclusion }. The conclusion
+// is that of the whole run, and empty until its last job has ended.
+const suiteNode = (suite) => ({ conclusion: capitals(suite.conclusion) ?? null, workflowRun: runNode(suite) });
+
+const commentNode = (comment) => ({
+  author: actor(loginOf(comment)),
+  authorAssociation: comment.authorAssociation || comment.author_association || association(loginOf(comment)),
+  body: comment.body,
+  createdAt: comment.createdAt || comment.created_at || now(),
+});
+
+const threadNode = ({ id, path: name, line, originalLine, isResolved, comments = [] }) => ({
+  id, path: name, line, originalLine: originalLine || line, isResolved: Boolean(isResolved),
+  comments: listOf(comments, (one) => ({ ...commentNode(one), diffHunk: one.diffHunk || '@@ -1 +1 @@' })),
+});
+
+function pullRequestNode(one) {
+  if (one._unknownReads > 0) one._unknownReads--;
+  const { sha } = one.head;
+  const contexts = [...checksOf(sha), ...statusesOf(sha)];
+  const commit = { oid: sha, checkSuites: listOf(state.suites[sha] ?? [], suiteNode),
+    statusCheckRollup: contexts.length ? { contexts: listOf(contexts, contextNode) } : null };
+  const reviewNode = (review) => ({ state: capitals(review.state) || 'COMMENTED', author: actor(loginOf(review)),
+    commit: { oid: review.commit_id || sha }, body: review.body || '', submittedAt: review.submitted_at || now() });
+  const byWriters = (review) => collaborator(loginOf(review))?.permissions?.push;
+  // GitHub finds an app only by its login with [bot], and that is how logins stand here.
+  const reviewsBy = (login) => one.reviews.filter((review) => loginOf(review)?.toLowerCase() === login.toLowerCase());
+  return {
+    title: one.title || '', body: one.body || '', createdAt: one.created_at,
+    author: actor(loginOf(one)), authorAssociation: one.author_association || association(loginOf(one)),
+    state: one.merged ? 'MERGED' : capitals(one.state), isDraft: Boolean(one.draft), mergeable: mergeability(one),
+    mergedAt: one.merged_at ?? null, reviewDecision: reviewDecision(one),
+    headRefOid: sha, headRefName: one.head.ref, headRepository: { nameWithOwner: one.head.repo?.full_name || state.repo.full_name },
+    baseRefName: one.base.ref, baseRef: { target: { oid: branches.get(one.base.ref) || one.base.sha } },
+    commits: listOf([commit], () => ({ commit })),
+    files: listOf(changedFiles(one), (file) => ({ path: file.filename, changeType: file.previous_filename ? 'RENAMED' : 'MODIFIED' })),
+    labels: listOf(one.labels, ({ name }) => ({ name })),
+    comments: listOf(state.allComments.filter((comment) => comment.issue_number === one.number), commentNode),
+    reviewThreads: listOf(one.threads, threadNode),
+    reviews: ({ author, ...cut }) => listOf(author === undefined ? one.reviews : reviewsBy(author), reviewNode)(cut),
+    latestOpinionatedReviews: ({ writersOnly, ...cut }) => (
+      listOf(writersOnly ? decisions(one).filter(byWriters) : decisions(one), reviewNode)(cut)),
+  };
+}
+
+function threadOf(id) {
+  const thread = state.pulls.flatMap((one) => one.threads).find((one) => one.id === id);
+  return thread ?? refuse(0, `Could not resolve thread id '${id}'`);
+}
+
+const graph = {
+  repository: {
+    pullRequest: ({ number }) => pullRequestNode(byNumber(state.pulls, number)
+      ?? refuse(0, 'Could not resolve pull request', { repository: { pullRequest: null } })),
+  },
+  pinIssue: ({ input: { issueId } }) => {
+    const one = state.issues.find((other) => other.node_id === issueId) ?? refuse(0, `Could not resolve node id '${issueId}'`);
+    one.pinned = true;
+    return { issue: { number: one.number } };
+  },
+  addPullRequestReviewThreadReply: ({ input }) => {
+    const thread = threadOf(input.pullRequestReviewThreadId);
+    const comment = add(thread.comments ??= [], { id: state.nextComment++, author: { login: me }, body: input.body, createdAt: now() });
+    return { comment: { id: `C_${comment.id}` } };
+  },
+  resolveReviewThread: ({ input }) => {
+    const thread = threadOf(input.threadId);
+    thread.isResolved = true;
+    return { thread: { id: thread.id, isResolved: true } };
+  },
+};
+
+// --- REST ---
+// In a path # is a number, * a word and ** the rest. Paths that begin with / are below repos/OWNER/NAME.
+// The body of a GET is empty. An answer without a value is GitHub's 204.
+const counted = (name, list) => ({ total_count: list.length, [name]: list });
+const routes = {
+  'GET user': () => ({ ...state.user, login: me }),
+  'GET users/*': (login) => {
+    if (state.users && !state.users[login]) refuse(404, 'Not Found'); // without a list of users every login exists
+    return { login };
+  },
+  'GET|PATCH /': () => Object.assign(state.repo, body),
+  'GET /collaborators': collaborators,
+
+  'GET /labels': () => state.labels,
+  'POST /labels': () => {
+    const { name, color = 'ededed', description = '' } = body;
+    if (state.labels.some(isLabel(name))) refuse(422, 'Validation Failed: label already exists');
+    return add(state.labels, { name, color, description });
+  },
+  'GET /milestones': () => inState(state.milestones),
+  'POST /milestones': () => {
+    if (state.milestones.some((one) => one.title === body.title)) refuse(422, 'Validation Failed: milestone title exists');
+    return add(state.milestones, { ...body, number: state.milestones.length + 1, state: 'open' });
+  },
+  'PATCH /milestones/#': (number) => Object.assign(found(byNumber(state.milestones, number)), body),
+
+  'GET /issues': () => {
+    // Pull requests are in the list too. The key pull_request tells them from issues.
+    const pulls = state.pulls.map(inList).map((one) => ({ ...one, pull_request: { url: one.html_url, merged_at: one.merged_at } }));
+    return since(inState([...state.issues, ...pulls])).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  },
+  'POST /issues': () => {
+    const { title = '', body: text = '', assignees = [], labels, milestone = null } = body;
+    if (!assignees.every((login) => collaborator(login))) refuse(422, 'Validation Failed: assignee not collaborator');
+    const number = state.nextIssue++;
+    const nodeId = `I_${number + 1}`; // the number of an issue does not tell its node id
+    return add(state.issues, { number, title, body: text, state: 'open', user: { login: me }, labels: asLabels(labels),
+      assignees: assignees.map((login) => ({ login })), milestone: byNumber(state.milestones, milestone) ?? null,
+      created_at: now(), updated_at: now(), node_id: nodeId });
+  },
+  'GET /issues/#': issue,
+  'PATCH /issues/#': (number) => edit(issue(number)),
+  'GET /issues/#/labels': (number) => issue(number).labels,
+  'POST /issues/#/labels': (number) => {
+    const { labels } = touch(issue(number));
+    labels.push(...asLabels(body.labels).filter(({ name }) => !labels.some(isLabel(name))));
+    return labels;
+  },
+  'DELETE /issues/#/labels/*': (number, name) => {
+    const { labels } = issue(number);
+    labels.splice(labels.indexOf(found(labels.find(isLabel(name)))), 1);
+    return labels;
+  },
+  'POST /issues/#/assignees': (number) => {
+    const one = touch(issue(number));
+    const known = body.assignees.filter((login) => collaborator(login)); // the others are left out without a word
+    one.assignees.push(...known.map((login) => ({ login })));
+    return one;
+  },
+  'DELETE /issues/#/assignees': (number) => {
+    const one = touch(issue(number));
+    one.assignees = one.assignees.filter(({ login }) => !body.assignees.includes(login));
+    return one;
+  },
+  'GET /issues/#/comments': (number) => since(state.allComments.filter((one) => one.issue_number === issue(number).number)),
+  'POST /issues/#/comments': (number) => {
+    const one = touch(issue(number));
+    return add(state.allComments, { id: state.nextComment++, issue_number: one.number, body: body.body || '', user: { login: me },
+      created_at: now(), updated_at: now(), issue_url: `https://api.github.com/repos/${state.repo.full_name}/issues/${number}` });
+  },
+
+  'GET /pulls': () => {
+    // GitHub ignores head= without the name of the owner in front.
+    const [owner, branch] = (params.get('head') || '').split(':');
+    const isAsked = (one) => owner === state.repo.full_name.split('/')[0] && one.head.ref === branch;
+    return inState(state.pulls).filter((one) => branch === undefined || isAsked(one)).map(inList);
+  },
+  'POST /pulls': () => {
+    const { title = '', body: text = '', draft = false, base = state.repo.default_branch } = body;
+    const head = body.head.split(':').pop();
+    const isOpen = state.pulls.some((one) => one.state === 'open' && one.head.ref === head && one.base.ref === base);
+    if (isOpen) refuse(422, `A pull request already exists for ${body.head}`);
+    if (!branches.has(head) || !branches.has(base)) refuse(422, 'Validation Failed: head or base is not a branch');
+    const commits = Number(git('rev-list', '--count', `${base}..${head}`).stdout);
+    if (commits === 0) refuse(422, 'Validation Failed: no commits between base and head');
+    return add(state.pulls, { number: state.nextIssue++, title, body: text, state: 'open', draft, merged: false, merge_commit_sha: null,
+      author: { login: me }, user: { login: me }, base: { ref: base, sha: branches.get(base) },
+      head: { ref: head, sha: branches.get(head), repo: { full_name: state.repo.full_name } },
+      labels: [], reviews: [], reviewComments: [], threads: [], mergeable: null, created_at: now(), updated_at: now() });
+  },
+  'GET /pulls/#': (number) => inFull(pull(number)),
+  'GET /pulls/#/files': (number) => changedFiles(pull(number)),
+  'GET /pulls/#/reviews': (number) => pull(number).reviews,
+  'POST /pulls/#/reviews': (number) => {
+    const one = pull(number);
+    const { event, comments = [], body: text, commit_id: commit } = body;
+    const verdict = { APPROVE: 'APPROVED', REQUEST_CHANGES: 'CHANGES_REQUESTED' }[event] ?? 'COMMENTED';
+    if (verdict !== 'COMMENTED' && loginOf(one) === me) refuse(422, 'Cannot approve your own pull request');
+    const files = comments.length ? changedFiles(one) : [];
+    for (const comment of comments) checkPlace(files, comment);
+    const review = addReview(one, verdict, text, commit);
+    for (const comment of comments) addComment(one, comment, commit);
+    return review;
+  },
+  'PUT /pulls/#/reviews/#/dismissals': (number, id) => {
+    const review = found(pull(number).reviews.find((one) => one.id === Number(id)));
+    return Object.assign(review, { state: 'DISMISSED', dismissal_reason: body.message });
+  },
+  'GET /pulls/#/comments': (number) => pull(number).reviewComments,
+  'POST /pulls/#/comments': (number) => {
+    const one = pull(number);
+    checkPlace(changedFiles(one), body);
+    const comment = addComment(one, body, body.commit_id);
+    addReview(one, 'COMMENTED', '', body.commit_id); // GitHub makes a review of a single comment
+    return comment;
+  },
+  'GET /pulls/#/merge': (number) => {
+    if (!pull(number).merged) refuse(404, 'Not Found');
+  },
+  'PUT /pulls/#/merge': (number) => {
+    const one = pull(number);
+    checkMerge(one);
+    const sha = squash(one);
+    Object.assign(touch(one), { merged: true, state: 'closed', merge_commit_sha: sha, merged_at: now() });
+    return { sha, merged: true, message: 'Pull Request successfully merged' };
+  },
+
+  'GET /commits/*': (name) => {
+    const { status, stdout } = git('log', '-1', '--format=%H %aI %cI', name);
+    if (status !== 0) refuse(422, `No commit found for SHA: ${name}`);
+    const [sha, written, committed] = stdout.trim().split(' ');
+    return { sha, commit: { author: { date: utc(written) }, committer: { date: utc(committed) } } };
+  },
+  'GET /commits/*/status': (sha) => {
+    const statuses = statusesOf(sha);
+    const has = (...results) => statuses.some((status) => results.includes(status.state));
+    const result = has('failure', 'error') ? 'failure' : has('success') && !has('pending') ? 'success' : 'pending';
+    return { state: result, ...counted('statuses', statuses) };
+  },
+  'POST /statuses/*': (sha) => {
+    const { context = 'default', state: result, description = '', target_url = '' } = body;
+    const isCommit = git('rev-parse', '--verify', '--quiet', `${sha}^{commit}`).status === 0;
+    if (!isCommit) refuse(422, `No commit found for SHA: ${sha}`);
+    if (!['error', 'failure', 'pending', 'success'].includes(result)) refuse(422, 'Validation Failed: invalid state');
+    if (description.length > 140) refuse(422, 'Validation Failed: description too long');
+    return add(state.statuses[sha] ??= [], { context, state: result, description, target_url, creator: { login: me }, created_at: now() });
+  },
+
+  'GET /git/matching-refs/heads/**': (start) => [...branches].filter(([name]) => name.startsWith(start))
+    .map(([name, sha]) => ({ ref: `refs/heads/${name}`, object: { sha, type: 'commit' } })),
+  'GET /branches/*': (name) => ({ name, commit: { sha: found(branches.get(name)) }, protected: name in state.protection }),
+  'GET /branches/*/protection': (name) => state.protection[name] ?? refuse(404, 'Branch not protected'),
+  'PUT /branches/*/protection': (name) => {
+    checkProtection();
+    state.protection[name] = protectionAnswer();
+    return state.protection[name];
+  },
+  'GET /contents/**': (name) => {
+    const text = found(fileOf(params.get('ref') || state.repo.default_branch, name));
+    return { name: path.basename(name), path: name, content: Buffer.from(text).toString('base64'), encoding: 'base64' };
+  },
+
+  'GET /actions/workflows/*': (name) => {
+    found(workflowText(name));
+    return { id: 1, name, path: `.github/workflows/${name}`, state: 'active' };
+  },
+  'POST /actions/workflows/*/dispatches': (name) => {
+    const workflow = workflowText(name) ?? refuse(404, `No workflow with that name found (${name})`);
+    if (!workflow.includes('workflow_dispatch')) refuse(422, `Workflow '${name}' does not have a workflow_dispatch trigger`);
+    const { ref, inputs = {} } = body;
+    const known = declaredInputs(workflow);
+    const unknown = Object.keys(inputs).filter((input) => !known.includes(input));
+    if (unknown.length) refuse(422, `Unexpected inputs provided: ${JSON.stringify(unknown)}`);
+    state.dispatches.push({ workflow: name, ref, inputs, token: process.env.GH_TOKEN || '', login: me });
+  },
+  'GET /actions/runs': () => {
+    const filters = ['head_sha', 'event', 'status', 'actor'].filter((name) => params.has(name));
+    return counted('workflow_runs', state.runs.filter((run) => filters.every((name) => run[name] === params.get(name))));
+  },
+  'DELETE /actions/runs/#': (id) => {
+    state.runs = state.runs.filter((run) => run.id !== Number(id));
+  },
+  'POST /actions/runs/#/rerun-failed-jobs': (id) => {
+    state.reruns.push({ id: Number(id), login: me });
+  },
+  'GET /actions/secrets': () => counted('secrets', state.secrets.map((name) => ({ name }))),
+  'GET /actions/permissions': () => state.actionsPermissions || { enabled: true, allowed_actions: 'all' },
+};
+
+function answerRest() {
+  const place = pathname.replace(/^repos\/[^/]+\/[^/]+/, '') || '/';
+  for (const [key, handler] of Object.entries(routes)) {
+    const [methods, form] = key.split(' ');
+    const pattern = form.replace(/\*\*|\*|#/g, (sign) => ({ '**': '(.*)', '*': '([^/]+)', '#': '(\\d+)' })[sign]);
+    const match = new RegExp(`^${pattern}$`).exec(place);
+    if (match && methods.split('|').includes(method)) return handler(...match.slice(1).map(decodeURIComponent));
+  }
+  return refuse(404, 'stub gh: no route');
+}
+
+// --- one request ---
+// state.fail makes requests go wrong: { match: part of the path, method, status, message, times }.
+function failAsPlanned() {
+  const fits = ({ match, method: only = method, times }) => times !== 0 && only === method && new RegExp(match).test(pathname);
+  const failure = state.fail.find(fits);
+  if (!failure) return;
+  if (failure.times) failure.times--;
+  refuse(failure.status || 500, failure.message || 'injected failure');
+}
+
+function answerRequest() {
+  state = { ...EMPTY, ...readState() };
+  try {
+    prepare();
+    failAsPlanned();
+    return { answer: isGraphql ? { data: select(graph, parseQuery(body.query ?? '', body.variables)) } : answerRest() };
+  } catch (error) {
+    if (!error.isRefusal) throw error;
+    return { refusal: error };
+  } finally {
+    writeState(state);
+  }
+}
+
+// Like gh: one line for people on stderr, GitHub's answer on stdout, also with --jq.
+function printRefusal({ status, message, data }) {
+  process.stderr.write(status ? `gh: ${message} (HTTP ${status})\n` : `gh: ${message}\n`);
+  console.log(JSON.stringify(status ? { message, status } : { data, errors: [{ message }] }));
+  process.exitCode = 1;
+}
+
+// jq reads a file and has no stdin: through a pipe it sometimes waited for ever for the end of its input.
+function print(answer) {
+  const text = JSON.stringify(answer, withAuthor);
+  if (!options.jq) {
+    console.log(text);
+    return;
+  }
+  const file = `${stateFile}.${process.pid}`;
+  fs.writeFileSync(file, text);
+  const { status, stdout, stderr } = spawnSync('jq', ['-rc', options.jq, file], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+  fs.rmSync(file);
+  if (status !== 0) stop(stderr || 'jq failed');
+  process.stdout.write(stdout);
+}
+
+// Lists come in pages of 30 items, at most 100, and --jq is applied to each page by itself.
+function printPages(list) {
+  const size = Math.min(Number(params.get('per_page')) || 30, 100);
+  const first = options.paginate ? 1 : Number(params.get('page')) || 1;
+  const last = options.paginate ? Math.ceil(list.length / size) || 1 : first;
+  for (let page = first; page <= last; page++) print(list.slice((page - 1) * size, page * size));
+}
+
+if (command) {
+  process.stdout.write(command());
+} else {
+  const { answer, refusal } = locked(answerRequest);
+  if (refusal) printRefusal(refusal);
+  else if (Array.isArray(answer)) printPages(answer);
+  else if (answer !== undefined) print(answer);
+}

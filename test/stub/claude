@@ -1,0 +1,44 @@
+#!/usr/bin/env node
+// A pretend Claude for the flow tests. Like the real one it knows only the files that the pipeline gives it.
+// As reviewer it reports every added line with the word BUG. As fixer it replaces the words that the open threads and the log of
+// the failed test point to, and keeps both sides of a conflict.
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+const args = process.argv.slice(2);
+const option = (name) => args[args.indexOf(name) + 1];
+const input = (name) => fs.readFileSync(path.join(option('--add-dir'), name), 'utf8');
+fs.readFileSync(0); // the prompt
+
+function change(file, from, to) {
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replaceAll(from, to));
+}
+
+function review() {
+  const findings = [];
+  let file = '';
+  let line = 0;
+  for (const text of input('diff.patch').split('\n')) {
+    const hunk = /^@@ -\S+ \+(\d+)/.exec(text);
+    if (text.startsWith('+++ b/')) file = text.slice(6);
+    else if (hunk) line = Number(hunk[1]);
+    else if (!text.startsWith('-')) {
+      if (/^\+.*BUG/.test(text)) findings.push({ path: file, line, severity: 'blocker', body: `Wrong: ${text.slice(1)}` });
+      line += 1;
+    }
+  }
+  return { summary: findings.length ? 'This must change.' : 'Looks good.', findings };
+}
+
+function fix() {
+  const threads = JSON.parse(input('threads.json'));
+  for (const thread of threads) change(thread.path, 'BUG', 'corrected');
+  for (const [, file] of input('ci.log').matchAll(/(\S+):\d+:.*BROKEN/g)) change(file, 'BROKEN', 'repaired');
+  const conflicts = execFileSync('git', ['diff', '--name-only', '--diff-filter=U'], { encoding: 'utf8' }).split('\n').filter(Boolean);
+  for (const file of conflicts) change(file, /^(<<<<<<<|=======|>>>>>>>).*\n/gm, '');
+  return { summary: 'Solved it.', threads: threads.map(({ id }) => ({ id, outcome: 'fixed', reply: 'Corrected.' })) };
+}
+
+const answer = option('--tools').includes('Edit') ? fix() : review();
+console.log(JSON.stringify({ structured_output: answer, num_turns: 1, total_cost_usd: 0.01 }));

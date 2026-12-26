@@ -46,15 +46,17 @@ drafts pickup messages. Donations are processed in-app.
 
 ### REQ-1: Stores can post surplus
 - Area: api
+- Goal: Stores need a reliable way to publish surplus inventory.
 - Phase: 1
 - Files: api/surplus/, contracts/api.ts
 - Acceptance: `npm test --workspace api -- surplus` passes and POST /surplus returns 201
 - Tasks:
-  - Surplus types in the shared contract | area: contracts | files: contracts/api.ts
-  - POST and GET /surplus routes | files: api/surplus/
+  - Surplus types in the shared contract | area: contracts | files: contracts/api.ts, contracts/events.ts | acceptance: contract tests pass
+  - POST and GET /surplus routes | files: api/surplus/ | acceptance: surplus route tests pass
 
 ### REQ-2: Volunteers claim pickups
 - Area: web
+- Goal: Volunteers need to reserve an available pickup.
 - Phase: 1
 - Files: web/pickups/
 - Depends on: REQ-1
@@ -62,6 +64,7 @@ drafts pickup messages. Donations are processed in-app.
 
 ### REQ-3: Map of nearby pickups
 - Area: web
+- Goal: Guess: nearby map pins help volunteers choose a useful pickup.
 - Phase: 2
 - Files: web/map/
 - Integrations: maps
@@ -69,6 +72,7 @@ drafts pickup messages. Donations are processed in-app.
 
 ### REQ-4: Route and message assistant
 - Area: ml
+- Goal: Guess: a suggested route and draft message reduce coordination time.
 - Phase: 2
 - Files: ml/assistant/, api/assistant/
 - Integrations: llm
@@ -77,15 +81,59 @@ drafts pickup messages. Donations are processed in-app.
 
 ### REQ-5: In-app donations
 - Area: api
+- Goal: Donors need a secure way to support food bank pickups.
 - Phase: 2
 - Integrations: pay
 - Acceptance: A test-mode donation succeeds and the webhook marks it paid
 - Tasks:
-  - Donation checkout route | files: api/donations/, contracts/api.ts
-  - Payment webhook handler | area: infra | files: infra/webhooks/
+  - Donation checkout route | files: api/donations/, contracts/api.ts | acceptance: checkout tests pass
+  - Payment webhook handler | area: infra | files: infra/webhooks/ | acceptance: webhook tests pass
+
+### REQ-6: Pickup search and filters
+- Area: web
+- Phase: 1
+- Goal: Volunteers need to find pickups that match their time and location.
+- Files: web/search/
+- Acceptance: Search and filter tests pass for matching and empty results.
+
+### REQ-7: Saved pickup filters
+- Area: web
+- Phase: 1
+- Goal: Volunteers should be able to return to their usual pickup search.
+- Files: web/saved-filters/
+- Acceptance: Saved filter tests pass after reload.
+
+### REQ-8: Conversation history
+- Area: ml
+- Phase: 1
+- Goal: Guess: volunteers need to revisit recent route suggestions.
+- Files: ml/history/
+- Acceptance: History tests retain and retrieve recent suggestions.
+
+### REQ-9: Explain route suggestions
+- Area: ml
+- Phase: 1
+- Goal: Volunteers need a clear reason for each suggested route.
+- Files: ml/explanations/
+- Acceptance: Explanation tests cover route inputs and output text.
+
+### REQ-10: Service health checks
+- Area: infra
+- Phase: 1
+- Goal: The team needs to see when the app services are unavailable.
+- Files: infra/health/
+- Acceptance: Health checks report service status correctly.
+
+### REQ-11: Deployment runbook
+- Area: infra
+- Phase: 1
+- Goal: The team needs repeatable steps to deploy and recover the demo.
+- Files: infra/runbook/
+- Acceptance: The runbook covers deployment and rollback steps.
 
 ## Architecture
 
+- The setup commit keeps `contracts/api.ts` and `contracts/events.ts` present so shared types exist before feature work starts.
 - `web/` is a Next.js app that calls `api/` over REST using types from `contracts/`.
 - `api/` is a Node service that stores surplus and pickups in SQLite.
 - `ml/assistant/` is a Python service the API calls for routes and message drafts.
