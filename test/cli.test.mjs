@@ -56,7 +56,7 @@ test('missing directory values fail before installing anything', (t) => {
   }
 });
 
-test('existing commands still use only the last directory', (t) => {
+test('init writes only into the last of several --dir', (t) => {
   const f = fixture(t);
   const dirs = ['first clone', 'second clone'].map((p) => path.join(f.root, p));
   dirs.forEach((p) => fs.mkdirSync(p));
@@ -74,6 +74,7 @@ test('init preserves either existing input and creates the missing starter', (t)
     fs.writeFileSync(path.join(dir, kept), 'User-owned input\n');
     const r = f.run('init', '--dir', dir);
     assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /no event\? Delete HACKATHON\.md/);
     assert.equal(fs.readFileSync(path.join(dir, kept), 'utf8'), 'User-owned input\n');
     const missing = kept === 'PROJECT.md' ? 'HACKATHON.md' : 'PROJECT.md';
     assert.deepEqual(fs.readFileSync(path.join(dir, missing)), fs.readFileSync(path.join(pkg, 'templates/inputs', missing)));
@@ -83,12 +84,46 @@ test('init preserves either existing input and creates the missing starter', (t)
 test('filled example inputs produce a successful plan', (t) => {
   const f = fixture(t);
   for (const name of ['PROJECT.md', 'HACKATHON.md']) fs.copyFileSync(path.join(pkg, 'examples', name), path.join(f.root, name));
-  const r = f.run('plan', '--json');
+  const r = f.run('plan', '--json', '--out', 'plan.json');
   assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.equal(fs.readFileSync(path.join(f.root, 'plan.json'), 'utf8'), r.stdout);
   const plan = JSON.parse(r.stdout);
   assert.deepEqual(plan.errors, []);
   assert.ok(plan.files.includes('.github/workflows/hack-ci.yml'));
   assert.ok(plan.files.includes('.hack/config'));
+});
+
+test('the input files are looked up where you stand, then at the top of the clone; a wrong name is an error', (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(path.join(f.root, 'docs'));
+  fs.copyFileSync(path.join(pkg, 'examples/PROJECT.md'), path.join(f.root, 'PROJECT.md'));
+  fs.copyFileSync(path.join(pkg, 'examples/HACKATHON.md'), path.join(f.root, 'docs/HACKATHON.md'));
+  const outside = f.run('plan', '--dir', 'docs');
+  assert.deepEqual([outside.status, outside.stderr], [1, 'hack-setup: docs/PROJECT.md not found (run npx team-repo-setup init)\n']);
+  spawnSync('git', ['init', '-q', f.root]);
+  const r = f.run('plan', '--json', '--dir', 'docs');
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(JSON.parse(r.stdout).hackathon.name);
+  for (const option of ['--project', '--hackathon']) {
+    const wrong = f.run('plan', option, 'docs/TYPO.md');
+    assert.deepEqual([wrong.status, wrong.stderr], [1, `hack-setup: ${option} docs/TYPO.md: there is no such file\n`]);
+  }
+});
+
+test('work and respond start the responder of the main checkout, not that of the branch in the worktree', (t) => {
+  const f = fixture(t);
+  const git = (...args) => spawnSync('git', ['-C', f.root, '-c', 'user.name=a', '-c', 'user.email=a@example.invalid', ...args]);
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'empty');
+  git('worktree', 'add', '-q', '-b', '1-map', 'task');
+  for (const [folder, name] of [['.', 'main checkout'], ['task', 'branch']]) {
+    fs.mkdirSync(path.join(f.root, folder, 'tools'));
+    fs.writeFileSync(path.join(f.root, folder, 'tools/respond'), `#!/bin/sh\necho ${name}\n`, { mode: 0o755 });
+  }
+  assert.equal(f.run('respond', '--dir', 'task').stdout, 'main checkout\n');
+  const log = path.join(f.root, '.git/hack-setup/respond.log');
+  f.run('work', '--dir', 'task', '--', 'sh', '-c', `for i in $(seq 90); do [ -s '${log}' ] && break; sleep 0.1; done`);
+  assert.equal(fs.readFileSync(log, 'utf8'), 'main checkout\n');
 });
 
 test('help documents skill commands and rejects unknown skill subcommands', (t) => {
@@ -99,4 +134,5 @@ test('help documents skill commands and rejects unknown skill subcommands', (t) 
   assert.match(r.stdout, /skill install/);
   assert.match(r.stdout, /repeat for extra skill directories/);
   assert.equal(f.run('skill', 'unknown').status, 1);
+  assert.equal(f.run('apply', '-h').stdout, r.stdout);
 });
