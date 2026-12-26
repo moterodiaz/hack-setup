@@ -475,6 +475,7 @@ test('tools/test fails for an area that this branch empties and skips one that n
   repo.git('checkout', '-q', 'main');
   repo.git('rm', '-qr', 'old');
   fs.rmSync(path.join(repo.root, 'apps/package.json'));
+  repo.put('package.json', ''); // as the sandbox of Claude leaves it: no package
   says('no origin', skipped);
   origin('foreign');
   says('no common commit', skipped);
@@ -520,14 +521,14 @@ test('tools/test installs what the lock files ask for before it runs the test co
       + 'both\tapi/ web/\tpython3 both.py\n' });
   const log = () => fs.readFileSync(path.join(repo.dir, 'calls'), 'utf8').trimEnd().split('\n');
   // The names of files that are there, what the commands have to be, what else they need. Each file is ten seconds newer than the
-  // one before it, and so is its folder. The name a->b is a link.
+  // one before it, and so is its folder. The name a->b is a link, and a-> is an empty file.
   const calls = (names, env, areas = ['web']) => {
     repo.git('clean', '-fdxq');
     fs.rmSync(path.join(repo.dir, 'calls'), { force: true });
     for (const [i, name] of names.split(' ').entries()) {
       const [file, target] = name.split('->');
       if (target) fs.symlinkSync(target, path.join(repo.root, file));
-      else repo.put(file, '{}');
+      else repo.put(file, target ?? '{}');
       for (const place of [file, path.dirname(file)]) fs.lutimesSync(path.join(repo.root, place), 1e9 + 10 * i, 1e9 + 10 * i);
     }
     return { ...repo.test(areas, { env }), calls: log() };
@@ -576,6 +577,14 @@ test('tools/test installs what the lock files ask for before it runs the test co
     ['package.json node_modules->web bun.lock', {}],
     ['web/package.json web/node_modules->../api web/package-lock.json', {}],
     ['package.json node_modules->gone package-lock.json', {}, 'npm ci in clone'],
+    // An empty file counts as missing.
+    ['package.json-> pnpm-lock.yaml->', {}],
+    ['pnpm-workspace.yaml pnpm-lock.yaml->', {}],
+    ['package.json .yarnrc.yml pnpm-lock.yaml-> yarn.lock-> bun.lock-> bun.lockb-> package-lock.json-> npm-shrinkwrap.json->', {},
+      'npm install --no-package-lock in clone'],
+    ['package.json yarn.lock .yarnrc.yml->', {}, 'yarn install --frozen-lockfile in clone'],
+    ['package.json node_modules/.package-lock.json package-lock.json-> npm-shrinkwrap.json-> node_modules/x', {}],
+    ['package.json package-lock.json-> npm-shrinkwrap.json-> node_modules/x', {}],
   ];
   fakeInstallers(repo, ['npm', 'pnpm', 'yarn', 'bun', 'uv', 'poetry', 'python3']);
   for (const [names, env, ...wanted] of rows) {

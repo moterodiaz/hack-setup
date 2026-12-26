@@ -11,6 +11,10 @@ const TOKEN = `ghp_${'a1B2'.repeat(9)}`;
 const CLAUDE = '#!/bin/bash\ncat > /dev/null\nbash "$FAKE/work"\ncat "$FAKE/answer"\nexit "$(cat "$FAKE/exit")"\n';
 // Before that it installs a commit hook that refuses, as husky does when the tests of a project run.
 const HOOK = 'git config core.hooksPath "$FAKE/hooks"\n';
+// What the sandbox of Claude leaves in the checkout on Linux, and two files with odd names. Git ignores .env and .env.local.
+const LEFTOVERS = '.env.development .env.development.local .env.production .env.production.local .env.test .env.test.local '
+  + ".gitmodules .npmrc .yarnrc .yarnrc.yml a\\ b bunfig.toml $'c\\nd' package-lock.json package.json pnpm-lock.yaml yarn.lock";
+const SANDBOX = `mkdir -p node_modules/.bin src\ntouch .env .env.local ${LEFTOVERS} src/__init__.py\n`;
 // A gh that runs these lines first. They can refuse a call.
 const ghWith = (lines) => `#!/bin/bash\n${lines}\nPATH="\${PATH#*:}"\nexec gh "$@"\n`;
 // GitHub with one server error for a reply, and one when a thread is resolved.
@@ -70,6 +74,7 @@ async function start(t, { base, state = () => {}, ...pull } = {}) {
   const bot = { repo, dir, sha, ref,
     async job(name, options = {}) {
       const r = await script(repo, name === 'prepare' ? [name, '2', dir] : [name, dir], options);
+      bot.log = r.out;
       return Object.fromEntries(r.out.split('\n').filter((line) => /^[a-z]+=/.test(line)).map((line) => line.split(/=(.*)/)));
     },
     async fix(work, answer) {
@@ -125,6 +130,21 @@ describe('the fix bot', { concurrency: 4 }, () => {
       + `<!-- hack-fix-conflict sha=${head} -->`]);
     assert.deepEqual(started, ['hack-ci.yml', 'hack-review.yml']);
   });
+
+  // An empty file stays when git knows it: a.txt, which the fixer emptied, and from-main, which the merge brings.
+  for (const [name, reason, more] of [['a fix', 'review', []], ['a solved conflict', 'conflict', ['from-main']]]) {
+    test(`the empty files that the sandbox leaves in the top folder are no part of ${name}`, async (t) => {
+      const bot = await start(t, { base: { 'a.txt': '5\n' }, files: { 'a.txt': '7\n' } });
+      if (reason === 'conflict') pushMain(bot.repo, { 'a.txt': '9\n', 'from-main': '' });
+      assert.equal((await bot.job('prepare')).reason, reason);
+      await bot.fix(`${SANDBOX}: > a.txt\necho 1 > new.txt\nln -s src/__init__.py link\n`);
+      await bot.publish({ REASON: reason });
+      const changed = bot.git('diff', '--name-only', bot.sha, bot.ref).split('\n');
+      assert.deepEqual(changed, ['a.txt', ...more, 'link', 'new.txt', 'src/__init__.py']);
+      assert.equal(bot.git('show', `${bot.ref}:a.txt`), '');
+      assert.equal(bot.log, `Removed new empty files from the top folder: ${LEFTOVERS}\n`);
+    });
+  }
 
   // hack-ci failed in two jobs, one with 400 lines. Workflows of the team: lint has no log, unit an empty one, e2e passed later.
   const red = (s, pr) => {
@@ -192,11 +212,14 @@ describe('the fix bot', { concurrency: 4 }, () => {
     assert.deepEqual(JSON.parse(bot.read('in/threads.json')), [{ id: 'a', path: 'x.js', line: 1, resolved: false, bot: true,
       hunk: '@@ -1 +1 @@', comments: [{ author: 'helper', bot: true, body: 'Look at a' },
         { author: 'lantern-ben', bot: false, body: 'By lantern-ben' }] }]);
-    await bot.fix('echo 6 > src/api.js', { threads: [{ id: 'a', outcome: 'fixed', reply: 'It is 6 now.' }] });
+    // The subject of the commit is the first sentence, and the comment has all of them.
+    const cause = 'CI failed because average(6, 0.5) gave Infinity, not 0';
+    await bot.fix('echo 6 > src/api.js', { summary: `${cause}. It is 0 now.`,
+      threads: [{ id: 'a', outcome: 'fixed', reply: 'It is 6 now.' }] });
     await bot.publish(env);
     const [head, comments, started] = bot.result();
-    assert.equal(bot.git('log', '-2', '--format=%s', head), 'fix(hack-bot): Done\nFixture PR');
-    assert.deepEqual([comments, started], [[attempt(head, '(review): Done')], ['hack-ci.yml']]);
+    assert.equal(bot.git('log', '-2', '--format=%s', head), `fix(hack-bot): ${cause}\nFixture PR`);
+    assert.deepEqual([comments, started], [[attempt(head, `(review): ${cause}. It is 0 now`)], ['hack-ci.yml']]);
     assert.deepEqual(bot.pull().threads.map((x) => [x.isResolved, x.comments.at(-1).body]), [[true, 'It is 6 now.'],
       [false, 'Look at b'], [true, 'Look at c']]);
   });

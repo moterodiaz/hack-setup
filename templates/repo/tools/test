@@ -53,7 +53,7 @@ skip_reason() {
     if [[ ! "$1" =~ ^(npm|pnpm|yarn|bun)([[:space:]]|$) ]]; then return 0; fi
     files="$(with_parents "$2" | sed 's|$|/package.json|')"
     for file in $files; do
-      if [ -f "$file" ]; then return 0; fi
+      if [ -s "$file" ]; then return 0; fi
     done
     reason='no package.json in root or area directories'
   fi
@@ -79,18 +79,20 @@ quietly() {
 # its folder without a question that nobody here can answer. npm asks the registry every time, so it only runs when the file that
 # it writes last is missing or older than its lock file. npm ci begins by deleting everything, so npm install renews packages
 # that are there. It also accepts a lock file that lacks a package, so the dry run of npm ci comes first and fails as in CI. The
-# scripts of the project wait for the real installation, because they can need a package that is new.
+# scripts of the project wait for the real installation, because they can need a package that is new. An empty file counts as
+# missing here and in skip_reason (-s), because the sandbox of Claude puts empty manifests and lock files into the root.
 js_command() {
   local written="$1/node_modules/.package-lock.json"
   if [ -L "$1/node_modules" ] && [ -d "$1/node_modules" ]; then return # behind the link are the packages of another checkout
   elif [ "$1" != . ] && { grep -qs '^packages:' pnpm-workspace.yaml || grep -qs '"workspaces"' package.json; }; then
     return # The root installs them. Without packages the file of pnpm only holds settings.
-  elif [ ! -f "$1/package.json" ] && { [ ! -f "$1/pnpm-workspace.yaml" ] || [ ! -f "$1/pnpm-lock.yaml" ]; }; then return
-  elif [ -f "$1/pnpm-lock.yaml" ]; then echo 'pnpm install --frozen-lockfile --config.confirmModulesPurge=false'
-  elif [ -f "$1/yarn.lock" ] && [ -f "$1/.yarnrc.yml" ]; then echo 'yarn install --immutable'
-  elif [ -f "$1/yarn.lock" ]; then echo 'yarn install --frozen-lockfile'
-  elif [ -f "$1/bun.lock" ] || [ -f "$1/bun.lockb" ]; then echo 'bun install --frozen-lockfile'
-  elif [ "$1/package-lock.json" -nt "$written" ] || [ "$1/npm-shrinkwrap.json" -nt "$written" ]; then
+  elif [ ! -s "$1/package.json" ] && { [ ! -f "$1/pnpm-workspace.yaml" ] || [ ! -s "$1/pnpm-lock.yaml" ]; }; then return
+  elif [ -s "$1/pnpm-lock.yaml" ]; then echo 'pnpm install --frozen-lockfile --config.confirmModulesPurge=false'
+  elif [ -s "$1/yarn.lock" ] && [ -s "$1/.yarnrc.yml" ]; then echo 'yarn install --immutable'
+  elif [ -s "$1/yarn.lock" ]; then echo 'yarn install --frozen-lockfile'
+  elif [ -s "$1/bun.lock" ] || [ -s "$1/bun.lockb" ]; then echo 'bun install --frozen-lockfile'
+  elif [[ -s "$1/package-lock.json" && "$1/package-lock.json" -nt "$written" ||
+    -s "$1/npm-shrinkwrap.json" && "$1/npm-shrinkwrap.json" -nt "$written" ]]; then
     if [ -d "$1/node_modules" ]; then echo 'npm ci --dry-run --ignore-scripts && npm install --no-save'; else echo 'npm ci'; fi
   elif [ ! -d "$1/node_modules" ]; then echo 'npm install --no-package-lock'
   fi

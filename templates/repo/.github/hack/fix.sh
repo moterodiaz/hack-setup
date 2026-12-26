@@ -119,8 +119,17 @@ run() {
 }
 
 collect() {
-  local file reason summary
+  local file reason summary removed=""
   reason="$(cat "$DIR/reason")"
+  # On Linux the sandbox of Claude leaves empty files in the top folder, such as .npmrc and .gitmodules, and check_bundle refuses
+  # a fix with the second one. The list changes with the version of Claude, so every new empty file there goes. The log names
+  # them, because an empty file that the fixer wanted goes too.
+  while IFS= read -r -d '' file; do
+    if [[ "$file" = */* || ! -f "$DIR/pr/$file" || -L "$DIR/pr/$file" || -s "$DIR/pr/$file" ]]; then continue; fi
+    rm -f "$DIR/pr/$file"
+    removed="$removed $(printf '%q' "$file")"
+  done < <(pr_git ls-files -z --others --exclude-standard)
+  if [ -n "$removed" ]; then echo "Removed new empty files from the top folder:$removed"; fi
   if ! pr_git add -A; then refuse "git could not add the changes of the fixer"; fi
   while IFS= read -r -d '' file; do
     if grep -qE '^(<<<<<<<|>>>>>>>) ' "$DIR/pr/$file" 2>/dev/null; then refuse "conflict markers are left in $file"; fi
@@ -130,7 +139,7 @@ collect() {
     if ! pr_git commit -q --no-edit --cleanup=strip; then refuse "git could not commit the merge"; fi
   fi
   if ! pr_git diff --cached --quiet; then
-    summary="$(jq -r '.summary' "$DIR/out/result.json" | public_line 60)"
+    summary="$(jq -r '.summary | split(". ")[0] // ""' "$DIR/out/result.json" | public_line 60)"
     if ! pr_git commit -q -m "fix(hack-bot): $summary"; then refuse "git could not commit the fix"; fi
   fi
   if [ "$(pr_git rev-parse HEAD)" = "$(cat "$DIR/start")" ] && [ "$reason" != conflict ]; then return 0; fi
