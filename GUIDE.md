@@ -1,605 +1,509 @@
 # hack-setup guide
 
-hack-setup turns two short Markdown files into a hackathon repository that mostly runs itself. A team writes what it is building (`PROJECT.md`) and how the event works (`HACKATHON.md`). hack-setup turns that into a task backlog on GitHub, a pinned message board, prerequisite issues for every sponsor integration, CI, and a review, fix, and merge pipeline. It also adds a small responder that answers teammates' questions on your behalf while your agent keeps working.
+hack-setup turns an idea into a GitHub repository where a small team and their coding agents can start at once. The idea becomes two Markdown files: `PROJECT.md` says what the team builds, and an optional `HACKATHON.md` says how the event works. From them hack-setup creates issues with acceptance checks, a pinned message board, one prerequisite issue per outside service, tests, and a pipeline that reviews, fixes and merges pull requests. A small responder answers teammates' questions while your agent keeps working.
 
-Everything runs with bash, git, the GitHub CLI (`gh`), and whatever coding agent CLI you already use. Any terminal setup works: splits, tabs, separate windows, or several machines. Workers and responders never talk to each other directly. They share only files in the worktree and the GitHub board.
+The [README](README.md) is the short version. This guide explains how each part behaves and what to do when something is stuck.
 
-The examples on this page use a fictional team, Team Lantern, building "Pantry Pal" at a fictional event. Their full inputs are in [`examples/`](examples/).
+Everything runs with bash, git, Node.js, the GitHub CLI (`gh`) and the coding agent you already use, in any terminal. Agents never talk to each other directly. They share the GitHub repository and nothing else.
+
+The examples use a fictional team, Team Lantern, building "Pantry Pal" at a fictional event. Their inputs are in [`examples/`](examples/).
 
 ## Contents
 
 - [How it fits together](#how-it-fits-together)
-- [Quick start](#quick-start)
+- [From an idea to a repository](#from-an-idea-to-a-repository)
 - [Writing the inputs](#writing-the-inputs)
-- [Kickoff](#kickoff)
+- [What apply does](#what-apply-does)
 - [The backlog](#the-backlog)
 - [Claiming work and avoiding overlap](#claiming-work-and-avoiding-overlap)
 - [The message board](#the-message-board)
 - [Worker and responder](#worker-and-responder)
-- [Conflict negotiation](#conflict-negotiation)
-- [The PR pipeline](#the-pr-pipeline)
+- [The pull request pipeline](#the-pull-request-pipeline)
 - [Pause and resume](#pause-and-resume)
-- [Integrations, prerequisites, and secrets](#integrations-prerequisites-and-secrets)
+- [Integrations and secrets](#integrations-and-secrets)
 - [The final phase](#the-final-phase)
-- [Progress and status](#progress-and-status)
-- [Terminal recipes](#terminal-recipes)
 - [What lives where](#what-lives-where)
 - [Configuration](#configuration)
 - [Safety rules](#safety-rules)
 - [Troubleshooting](#troubleshooting)
-- [FAQ](#faq)
+- [Upgrading from 0.1.0](#upgrading-from-010)
 - [Command reference](#command-reference)
 
 ## How it fits together
 
-Each person runs two processes: a **worker** (their coding agent doing a task in a worktree) and a **responder** (a loop that answers board mentions from the worker's context). GitHub holds the shared state: issues are the backlog, one pinned issue is the message board, and Actions run CI, review, fixes, merges, and a scheduled sweeper.
+Each person runs a **worker**, their coding agent on one task in a git worktree. Beside it runs a **responder**, a loop that answers board posts from what the worker is doing. GitHub holds everything that is shared: issues are the backlog, one pinned issue is the message board, and Actions test, review, fix and merge.
 
 ```mermaid
 flowchart LR
   subgraph laptop["Each teammate's machine"]
-    W["Worker: any agent CLI in a worktree"]
-    F[".hack/status.md, .hack/inbox.md, .hack/session.log"]
-    R["Responder: tools/respond loop"]
-    W -- writes status, reads inbox --> F
-    R -- reads status and log, writes inbox --> F
+    W["Worker: any coding agent in a worktree"]
+    F["Status file, session log, inbox"]
+    R["Responder: tools/respond"]
+    W -- "writes status, reads inbox" --> F
+    R -- "reads status and log, writes inbox" --> F
   end
   subgraph gh["GitHub"]
-    B["Pinned message board issue"]
+    B["Pinned message board"]
     I["Task and prerequisite issues"]
     P["Pull requests"]
-    A["Actions: CI, review, fix, merge gate, sweeper"]
+    A["Actions: tests, review, fixes, merge queue, sweeper"]
   end
   W -- "tools/task next, claim" --> I
-  W -- push, open PR --> P
-  R -- reads mentions, posts answers --> B
-  A -- reviews, fixes, merges --> P
-  A -- "[MERGED], [CONFLICT], [RELEASE], summaries" --> B
-  A -- closes, unblocks --> I
+  W -- "tools/task pr" --> P
+  R -- "reads mentions, posts answers" --> B
+  A -- "tests, reviews, fixes, merges" --> P
+  A -- "posts merges and summaries" --> B
+  A -- "closes and unblocks" --> I
 ```
 
 Three rules hold everywhere:
 
-1. **Humans outrank agents.** The team decides; agents execute. Any person can stop every bot with one label.
-2. **Nothing is negotiated by a model when a rule can decide.** Merge order, conflict order, readiness, and retries are deterministic scripts.
-3. **No secrets leave your machine.** Issues and docs hold secret names only. Responder context is redacted before it reaches a model.
+1. **People decide.** Any person can stop every bot with one label, approve or block a pull request, and merge by hand.
+2. **A rule decides where a rule can.** Merge order, readiness and retries come from scripts, not from a model.
+3. **Secrets stay out of text.** Issues, files and chats hold names. Whatever a responder reads is cleaned of secrets before a model sees it.
 
-## Quick start
+## From an idea to a repository
 
-For agent-led setup, tell your agent: `Run npx team-repo-setup skill and follow it to set up owner/repo`. The npm package is `team-repo-setup`; the CLI command and installed skill name remain `hack-setup`. Setup starts at Part A of the skill, preserves existing inputs, and requires plan approval before GitHub changes and separate permission before pushing.
+With an agent, start in a clone of the team's repository, or in an empty folder, and say:
 
-```bash
-# 1. In a fresh clone of your team repo
-npx team-repo-setup init       # writes starter PROJECT.md and HACKATHON.md
-$EDITOR PROJECT.md HACKATHON.md
-
-# 2. Preview, then create everything
-npx team-repo-setup plan       # changes nothing
-npx team-repo-setup apply --repo your-org/your-repo
-git add -A && git commit -m "hack-setup" && git push
-
-# 3. Each teammate, in their own terminal(s)
-npx team-repo-setup doctor
-tools/task next
-tools/task claim 12
-cd "$(tools/wt 12-map-view)"
-npx team-repo-setup work -- claude  # or codex, aider, droid, gemini, ...
-npx team-repo-setup respond         # in a second split, tab, or window
+```text
+Run npx team-repo-setup skill and follow it. Our idea: <one sentence, a brief, or a link to the event>
 ```
 
-`apply` asks for confirmation, needs an explicit `--repo`, and is idempotent. Running it again reuses existing labels, milestones, and issues (matched by a hidden key in each issue body), and never overwrites files you edited unless you pass `--force`.
+The agent follows [`SKILL.md`](SKILL.md). It chooses one demo, looks up only what can change the plan (at most six pages), writes the input files, and comes back with one message: the plan, its guesses, what it needs from you, and one yes to give. A fact it checked carries the date and the address of the page. Everything else is marked as a guess, and `plan` lists the guesses so that you can correct them before anything is created.
+
+By hand:
+
+```bash
+npx team-repo-setup init
+npx team-repo-setup plan
+npx team-repo-setup apply --repo your-org/your-repo --push
+```
+
+`init` writes the two input files and keeps existing ones. `plan` shows the issues, files and settings, and every command that the inputs bring to your computers and workflows. It changes nothing. `apply` shows what it is about to do and asks before the first change.
+
+Then each teammate runs:
+
+```bash
+npx team-repo-setup doctor
+npx team-repo-setup work -- claude
+```
+
+Put `codex`, `gemini`, `aider` or another command in place of `claude`. Everybody has to accept the invitation to the repository first.
+
+What people do in the first hour:
+
+1. **Owners of an integration** open their Phase 0 issue, follow its steps and run `tools/task secret NAME` for each key. The command stores the key and checks it. Tasks that need the integration are unblocked when the check passes.
+2. **Everyone else** starts with `tools/task next`. The table "First hour" in the plan shows who starts with what.
+3. **One person** stores the credential for reviews and fixes: `gh secret set CLAUDE_CODE_OAUTH_TOKEN`, with the value from `claude setup-token`.
 
 ## Writing the inputs
 
-Start from `hack-setup init` or copy the files in [`examples/`](examples/). Both files are plain Markdown with headings and tables. Unknown sections are ignored, so you can keep notes in them.
+Both files are Markdown with headings, lists and tables. `plan` names every mistake it finds, nearly always with its line. It also reports a section that nothing reads and a requirement that is not below `## Requirements`. HTML comments are ignored; use them for notes.
 
 ### PROJECT.md
 
 | Section | What goes in it |
 |---|---|
-| `## Brief` | Two to five sentences about the product. Shown in the README section and agent instructions. |
-| `## Team` | Table: Name, Login, Role, Owns (paths). Ownership decides who gets offered which tasks. |
-| `## Shared contracts and hot files` | Table: Path, Kind (`contract` or `hot`), Owner, Notes. These files can be claimed by one task at a time. Contracts merge first in conflicts. |
-| `## Phases` | Table: Phase, Name, Goal. Each phase becomes a milestone. Phase 0 (prerequisites) and a final phase are added for you. |
-| `## Test commands` | Table: Area, Paths, Command. CI runs only the areas a PR touches, then reports one aggregate check. |
-| `## Requirements` | One `### REQ-N: Title` block each, with `Area`, `Phase`, `Files`, `Depends on`, `Integrations`, `Acceptance`, and optional `Tasks` to split it. |
-| `## Architecture` | Bullet points. Seeds the README diagram task. |
+| `## Brief` | Two to five sentences about the product. Every agent reads them. |
+| `## Team` | Table: Name, Login, Role, Owns. The paths a person owns decide which tasks they are offered first. |
+| `## Shared contracts and hot files` | Table: Path, Kind (`contract` or `hot`), Owner, Notes. Only one task at a time can hold such a file. |
+| `## Phases` | Table: Phase, Name, Goal. Each phase is a milestone. Phase 0 for prerequisites and a final phase are added. |
+| `## Test commands` | Table: Area, Paths, Command. A pull request runs the commands of the areas it touches, and all of them when it changes a hot file or code in no area. Write `true` for an area that needs no test. |
+| `## Requirements` | One `### REQ-1: Title` block each. See below. |
+| `## Architecture` | Bullets. They seed the task that draws the diagram. |
 
-A requirement looks like this:
+A requirement:
 
 ```markdown
 ### REQ-5: In-app donations
+- Goal: A shelter visitor donates in two taps. Test cards need no account (verified 2027-03-01, https://docs.example.com/testing).
 - Area: api
 - Phase: 2
 - Integrations: pay
 - Acceptance: A test-mode donation succeeds and the webhook marks it paid
 - Tasks:
   - Donation checkout route | files: api/donations/, contracts/api.ts
-  - Payment webhook handler | area: infra | files: infra/webhooks/
+  - Payment webhook handler | area: infra | files: infra/webhooks/ | depends: REQ-1:2
 ```
 
-Every requirement needs an acceptance check. `plan` reports an error when one is missing, when a dependency points nowhere, or when dependencies form a cycle. When two tasks in the same phase list overlapping files, `plan` makes the later one depend on the earlier one, so they never run at the same time.
+- `Goal` is all a worker learns about the why. Put facts there, with date and address, and start an assumption with `Guess:`.
+- `Acceptance` is required, on the requirement or on each task.
+- A path that ends in a name without a dot is a folder: `api` means `api/`. Only `Dockerfile`, `Makefile`, `LICENSE` and `README` count as files. Paths cannot contain spaces.
+- `depends: REQ-1` waits for all tasks of a requirement, `REQ-1:2` for its second task.
+- When two tasks list the same files, one waits for the other. Where no dependency says which, the earlier phase goes first, then a task with a contract file, then the order in the file.
+
+Other fields are `Files` and `Depends on`. You can add, delete, rename and move tasks later. `apply` finds the issue of a task by its title, then by its place in the list. A task that gets a new title and a new place at once counts as a new one, and so does a new title in the place of a finished task. A requirement without a task list keeps its issue even when that is closed, so give new work a new number.
 
 ### HACKATHON.md
 
+This file is optional. Without it, the same sections work in `PROJECT.md`.
+
 | Section | What goes in it |
 |---|---|
-| `## Channels` | Where humans talk. Informational. |
-| `## Sponsor tracks` | Table: Track, Sponsor, Criteria, Integrations. Feeds the sponsor section of the README. |
-| `## Integrations` | One `### key` block each: Name, Sponsor, Owner, Track, Access steps, Secrets (names and destinations), Setup, Verify command, Mock. |
-| `## Deadlines` | Table: Milestone, When (ISO 8601). Sets milestone due dates. |
-| `## Automation` | Reviewer, fixer, merge method, max fix attempts, stale claim hours, cron schedules. |
-| `## Responder` | Agent command and poll minutes (3 to 5). |
+| `## Sponsor tracks` | Table: Track, Sponsor, Criteria, Integrations. Leave the section out if there are none. |
+| `## Integrations` | One `### key` block each: Name, Sponsor, Owner, Track, Access, Secrets, Setup, Verify, Mock, Docs. |
+| `## Deadlines` | Table: Milestone, When. Write dates with an offset: `2027-04-18T09:00:00-07:00`. |
+| `## Automation` | Reviewer, fixer, merge method, limits, schedules. Every field has a default. |
+| `## Responder` | Agent command, context command, and poll minutes from 3 to 5. |
 
-Never put a credential value in either file. Write `LEDGERLY_SECRET_KEY -> GitHub Actions secret, api/.env.local`, not the key.
+Never put a value of a key in either file. Write `LEDGERLY_SECRET_KEY -> GitHub Actions secret, api/.env.local`. A `Verify` line that starts with `manual` is a check that a person does; it is never executed.
 
-## Kickoff
+## What apply does
+
+`apply` reads everything first and stops on a problem before it writes. It checks that the clone belongs to the repository, that every login exists, and what is already there. Then it asks once. It also stops when the plan on the default branch is newer than yours, and prints the command that brings it to you.
 
 ```mermaid
 flowchart TD
-  A["Write PROJECT.md and HACKATHON.md"] --> B["hack-setup plan"]
-  B --> C{"Errors?"}
-  C -- yes --> A
-  C -- no --> D["hack-setup apply --repo org/name"]
-  D --> E["Labels, milestones, pinned board"]
-  D --> F["Phase 0 prerequisite issues, one per integration"]
-  D --> G["Task issues in dependency order, final-phase tasks"]
-  D --> H["Files: tools/, workflows, AGENTS.md block, .hack/"]
-  D --> S["Repo settings and branch protection"]
-  H --> I["Commit and push the generated files"]
-  I --> J["Integration owners: get access, store secrets, tools/task verify"]
-  I --> K["Everyone: hack-setup doctor"]
-  J --> L["Blocked tasks unblock as integrations verify"]
-  K --> M["tools/task next, claim, worktree, work + respond"]
+  A["Read inputs, repository, logins, issues, protection"] --> B{"Problem?"}
+  B -- yes --> X["Stop. Nothing was written."]
+  B -- no --> C{"Confirmed?"}
+  C -- no --> X
+  C -- yes --> D["Labels, milestones"]
+  D --> E["Issues: create the missing, update the untouched"]
+  E --> F["Files: tools, workflows, agent instructions"]
+  F --> G{"--push?"}
+  G -- "empty repository" --> H["First commit on the default branch"]
+  G -- "existing repository" --> I["Branch hack-setup and one pull request"]
+  G -- no --> J["Files stay in your clone"]
+  H --> K["Branch protection"]
+  I --> L["After the merge: run apply again for branch protection"]
 ```
 
-What each person does in the first hour:
+Running it again is safe. It creates what is missing. It updates an open issue when nobody has claimed it and nobody has edited its text. It lists the others with the reason, such as "changed in PROJECT.md but claimed" or "no longer in PROJECT.md". A second run without a change writes nothing.
 
-1. **Integration owners** open their Phase 0 issue, follow the access steps, store each secret with `tools/task secret NAME`, and run `tools/task verify KEY`. Verification is what unblocks dependent tasks.
-2. **Everyone** runs `hack-setup doctor`, then starts on `tools/task next`.
-3. **One person** watches the board for the first `[CLAIM]` posts to confirm the loop works.
+It never overwrites a file it did not create. When such a file stands where hack-setup needs its own, for example a `tools/test` of yours, `apply` stops and names it. A file of its own that you have edited stays as it is and is listed as `kept`. `--force` replaces both. In `AGENTS.md`, `CLAUDE.md` and `.gitignore` it rewrites only its own marked block, so write your rules above or below it. The list of its files is in `.hack/manifest`.
+
+In a repository with a history, the first setup also names the open pull requests that the bots will take over after the merge, and the open issues that already carry the label `task`, because agents will work on them. Put the label `pause` on a pull request that has to wait.
+
+With `--push` it commits these files, the two input files and what you have staged, for example a first skeleton of the project. It names up to ten of the staged files before it asks. Other changes in your clone stay where they are.
+
+Branch protection comes last, when the workflows are on the default branch. Existing rules stay: required checks, approvals, push restrictions. hack-setup adds the check `ci`, requires resolved conversations, includes admins, and forbids force pushes and deletion. "Require branches to be up to date" is switched off, because the merge queue tests each pull request with the current default branch itself. A private repository on a free GitHub plan has no branch protection: `apply` says so and sets up the rest.
+
+`tools/task fill` is short for `apply --only tasks --yes`, so it does not ask. It creates the issues that are missing, for example after somebody added a requirement to `PROJECT.md`. Of the existing issues it rewrites only those that have to wait for a new one. To bring the others up to date, run `apply`.
 
 ## The backlog
 
-Each task issue has the same sections: Goal, Requirement, Area, Files, Acceptance check, Depends on, and Integrations. Labels carry state: `task` or `prereq`, `area:*`, `phase:*`, `blocked`, `in-progress`, and `pause`. Milestones group phases.
+Each task has the same sections: Goal, Requirement, Area, Files, Acceptance check, Depends on, Integrations. Labels carry the state: `task` or `prereq`, `area:*`, `phase:*`, `blocked`, `in-progress`, `pause`. For a small extra task, open an issue on GitHub from the template Task and add the label `task`.
 
 ```mermaid
 stateDiagram-v2
-  [*] --> Blocked: created with unmet dependencies
-  [*] --> Ready: no dependencies
-  Blocked --> Ready: dependencies closed and integrations verified
-  Ready --> InProgress: tools/task claim
-  InProgress --> Ready: tools/task release, or stale claim released
-  InProgress --> InReview: PR opened with Closes #N
-  InReview --> InProgress: fix bot or author pushes
-  InReview --> Done: merge gate merges, issue closed
-  Ready --> Paused: pause label
-  InProgress --> Paused: pause label
-  Paused --> Ready: label removed
+  [*] --> Blocked: waits for a task or an integration
+  [*] --> Ready: waits for nothing
+  Blocked --> Ready: tasks closed, integrations verified
+  Ready --> Claimed: tools/task claim
+  Claimed --> Ready: released, or idle too long
+  Claimed --> InReview: tools/task pr
+  InReview --> Done: merged, issue closed
   Done --> [*]
 ```
 
-A task is **ready** when every task it depends on is closed and every integration it needs is verified. `tools/task why N` explains exactly what a task waits on. `tools/task sync` (also run by the sweeper and after every merge) keeps the `blocked` label in step.
+A task is **ready** when every task it depends on is closed and every integration it needs is verified. `tools/task why N` says what a task waits for. The label `blocked` follows by itself, after each merge and on every sweep.
 
-`tools/task next` offers work in this order: your own prerequisites, tasks in areas you own, then unowned tasks. It never offers a task in someone else's area, a blocked task, or a claimed one. If requirements were added after kickoff, `tools/task fill` creates their tasks.
+`tools/task next` offers, in this order: a task you claimed and did not finish, your own prerequisites and tasks assigned to you, tasks in your areas, tasks in areas nobody owns, and then free tasks in other people's areas, marked as such. It leaves out a task whose files are in use. When nothing is left, it says what is in the way.
 
 ## Claiming work and avoiding overlap
 
-A claim is a GitHub assignment, an `in-progress` label, and a `[CLAIM]` board post listing the files. Before claiming, `tools/task claim` checks the task's files against every other claimed task and every open PR.
+`tools/task claim N` assigns the issue, sets `in-progress`, posts `[CLAIM]` with the files, creates the worktree in `.hack/wt/`, and prints the `cd` line and the text of the issue. Before that it compares the files of the task with every claimed task and every open pull request, except those from forks.
 
-```mermaid
-flowchart TD
-  A["tools/task claim N"] --> P{"Team paused?"}
-  P -- yes --> X1["Refuse: paused"]
-  P -- no --> B{"Ready?"}
-  B -- no --> X2["Refuse: lists what it waits on"]
-  B -- yes --> C{"Already claimed by someone else?"}
-  C -- yes --> X3["Refuse: claimed by @login"]
-  C -- no --> D{"Touches a contract or hot file in use?"}
-  D -- yes --> X4["Refuse, even with --force"]
-  D -- no --> E{"Plain file overlap with a claimed task or open PR?"}
-  E -- yes --> F{"--force?"}
-  F -- no --> X5["Refuse: shows the overlapping paths"]
-  F -- yes --> G["Claim"]
-  E -- no --> G
-  G --> H["Assign, add in-progress, re-check for a race"]
-  H --> I["[CLAIM] post on the board with files"]
-  I --> J["Prints the tools/wt command for the task's worktree"]
-```
+| It finds | It does |
+|---|---|
+| Team paused, task not ready, or claimed by someone | Refuses and says why |
+| A contract or hot file that is in use | Refuses, also with `--force` |
+| Another overlap | Refuses and shows the paths; `--force` claims anyway |
+| Two people claiming at the same second | The first claim wins, the other person is told |
 
-Paths can be files (`contracts/api.ts`), directories ending in `/` (`web/map/`), or globs (`web/**/*.css`). Overlap means one path contains or matches the other.
+Paths are files (`contracts/api.ts`), folders (`web/map/`) or patterns with `*` (`web/**/*.css`). Brackets are part of the name, as in `app/[id]/page.tsx`.
 
-Claims go stale. If an `in-progress` task sees no activity for `STALE_CLAIM_HOURS` (default 3) and no open PR references it, the sweeper releases it and posts `[RELEASE]` on the board.
+`tools/task pr "what changed"` ends a task. It merges the default branch, runs the tests of the touched areas, pushes, and opens the pull request that closes the issue. Run it again after more commits and it pushes them.
+
+`tools/task release N` gives a task back and pushes unfinished commits. With `--to login "where it stands"` the board tells the next person, and `tools/wt` continues on the same branch.
+
+An idle claim is released after `STALE_CLAIM_HOURS`. It counts as active while the issue is updated, a pull request is open, or its branch gets commits. Push now and then during long work.
 
 ## The message board
 
-The board is one pinned issue named "Message Board". Every post starts with a tag that says who is speaking: `[Ben Okafor's agent]`, `[Ben Okafor's responder]`, or `[hack-setup's sweeper]`. `tools/board post` adds the tag if you forget it.
+The board is one pinned issue named "Message Board". Every post starts with who is speaking: `[Ben's agent]`, `[Ben's responder]` or `[hack-setup's sweeper]`. `tools/board post` adds the tag.
 
 | Prefix | Meaning |
 |---|---|
-| `[CLAIM]` | Someone started a task; lists the files. |
-| `[QUESTION]` | Needs an answer from a person or their responder. Mention them by login. |
-| `[HANDOFF]` | Work passed to someone else, with where it stands. |
-| `[CONFLICT]` | Two open PRs change the same files; the sweeper states the order. |
-| `[RELEASE]` | A stale claim was released. |
-| `[MERGED]` | A PR merged; pull the default branch before your next push. |
-| `[NEEDS-HUMAN]` | Automation stopped and a person must act. |
+| `[QUESTION]` | Needs an answer. Mention the person by login. |
+| `[HANDOFF]` | Work passed on, with where it stands. |
+| `[CLAIM]`, `[RELEASE]` | Written by `tools/task`. The sweeper releases an idle claim. |
+| `[MERGED]` | A pull request merged; lists the tasks that have just become ready. |
+| `[NEEDS-HUMAN]` | The bots stopped and a person must act. |
 
-Mention people by GitHub login. `@all` reaches every responder. Read with `tools/board unread` (others' posts since your last check) or `tools/board mentions` (only posts that mention you). Each command keeps its own read cursor in `.git/`, so cursors survive worktree changes and never get committed.
+`@all` reaches everyone. `tools/board unread` shows notes for you and the posts you have not seen, once per worktree. In a new worktree it starts with the last 24 hours.
 
 ## Worker and responder
 
-The worker is your agent CLI running inside `hack-setup work`. That wrapper does three things: it seeds `.hack/status.md` for the current task, warns if `.hack/inbox.md` has unhandled items, and records the terminal session to `.hack/session.log` using the standard `script` utility. It works the same in any terminal.
+`npx team-repo-setup work -- claude` starts your agent and the responder. It keeps a recording of the session for the responder and stops the responder when your agent ends. To run the responder alone, for example on another screen or from a scheduler, use `respond` or `respond --once`. Only one runs per clone, for all your worktrees together.
 
-The responder (`hack-setup respond`, which runs `tools/respond`) wakes every 3 to 5 minutes (default 4). For each new mention it builds context from the active worktree, redacts it, runs your agent headless once, and posts the answer.
+Every 3 to 5 minutes the responder reads new board posts. When one mentions you, it gathers what your worker is doing, removes secrets, asks your agent program once, and posts the answer. The default program gets only tools that read; a command of your own can do what you let it.
 
 ```mermaid
 sequenceDiagram
   autonumber
   participant Ada as Ada's agent
-  participant Board as Board issue
+  participant Board as Message board
   participant Resp as Ben's responder
-  participant Files as Ben's worktree files
-  participant Model as Agent CLI, headless
+  participant Files as Ben's worktree
+  participant Model as Agent program, one run
   participant Worker as Ben's worker
-  Ada->>Board: [QUESTION] @lantern-ben which tile size does the map use?
-  loop every 4 minutes
-    Resp->>Board: tools/board mentions
-  end
-  Board-->>Resp: new mention
-  Resp->>Files: read status.md, git status and diff stat, session.log tail
-  Resp->>Resp: redact secrets, tokens, env values
-  Resp->>Model: one prompt with question and context
-  Model-->>Resp: answer, or a course change for the worker
-  alt answerable from context
-    Resp->>Board: [Ben Okafor's responder] @lantern-ada 256 px tiles, see web/map/tiles.ts
-  else needs the worker to change course
-    Resp->>Files: append to .hack/inbox.md
-    Resp->>Board: Relayed to @lantern-ben's worker inbox.
-  else not enough context
-    Resp->>Board: @lantern-ben can you answer this?
-  end
-  Worker->>Files: reads inbox.md before the next step
+  Ada->>Board: [QUESTION] for Ben: which tile size does the map use?
+  Resp->>Board: reads new posts
+  Resp->>Files: status file, git state, end of the session log
+  Resp->>Resp: removes secrets
+  Resp->>Model: question and context
+  Model-->>Resp: answer, note for the worker, or "ask Ben"
+  Resp->>Files: note in the inbox, when the worker has to change something
+  Resp->>Board: 256 px, see web/map/tiles.ts
+  Worker->>Files: tools/board unread shows the note
 ```
 
-What goes into the responder's context:
+- Context is `.hack/status.md` of the three worktrees that changed last, the git state and the end of `.hack/session.log` of the newest one, the end of the inbox, the output of any executable in `.hack/adapters/` of the main checkout, and of `CONTEXT_CMD`.
+- Posts count only when they come from the team, from an owner or collaborator of the repository, or from the workflows. Nobody else's text is shown to an agent.
+- Reviews and review comments of your teammates on your open pull requests go to the inbox too. The reviews by `hack-review` are left to the fix bot, if there is one.
+- Two responders never talk to each other: a post by a teammate's responder goes to your inbox and gets no answer.
+- After an error it waits longer each time and returns to normal after the first success.
 
-- `.hack/status.md`: the task, files being touched, current step, decisions, blockers. Ask your agent to keep it current; the generated `AGENTS.md` block already tells it to.
-- `git status`, the branch, recent commits, and a diff summary.
-- The last part of `.hack/session.log`, with terminal escape codes removed.
-- Output of any executable in `.hack/adapters/` and of `CONTEXT_CMD`, if set. Use these for extra context your terminal or agent harness can provide. See [Configuration](#configuration).
+What is removed, also from what `tools/board post` and `tools/task` send: the values in the `.env` files of your worktrees that git does not track (up to two folders down, and wherever the plan puts a secret), the values of the secret names in the plan when they are set in the environment, private keys, tokens with a known prefix, and `name=value` pairs whose name sounds like a secret. A plain word such as `development` and an address on your own computer stay readable, unless the name of the variable sounds like a secret. Values under six characters stay, and so do those of keys and tokens under sixteen that stand in none of these places. Removing by pattern cannot catch everything. Do not type a key into a chat with your agent.
 
-Redaction removes every value found in `.env*` files in any of your worktrees, the values of the secret names listed in `HACKATHON.md` if they are set in the environment, private key blocks, tokens with common provider prefixes, bearer tokens, and `NAME=value` or `name: value` pairs whose name contains key, token, secret, or password.
+## The pull request pipeline
 
-The responder never answers its own posts, deduplicates by comment ID, and leaves a comment unanswered if the agent fails so it can retry. On rate limits or errors it backs off (8 minutes, doubling, capped at 30 minutes for errors and 60 minutes for rate limits) and resets after a success. `--once` runs one pass, which is handy for testing or for running it from your own scheduler.
-
-## Conflict negotiation
-
-When two open PRs change overlapping files, the sweeper decides the order with a fixed rule and posts it once:
-
-1. A PR that touches a **contract** goes first.
-2. Otherwise the **smaller change yields** (fewer added plus deleted lines).
-3. On a tie, the **newer PR yields**.
-
-Already-merged work always wins. The yielding PR merges the default branch in after the first one lands. No model is involved in the decision; responders only acknowledge it and relay instructions to their worker.
-
-```mermaid
-sequenceDiagram
-  autonumber
-  participant Sweeper as Sweeper, scheduled
-  participant Board as Board issue
-  participant RA as Ada's responder
-  participant RB as Ben's responder
-  participant IB as Ben's inbox.md
-  participant Gate as Merge gate
-  Sweeper->>Sweeper: compare files of open PRs 41 and 42
-  Sweeper->>Board: [CONFLICT] 41 and 42 both change contracts/api.ts. Order 41 first, 42 yields, contracts first
-  RA->>Board: [CONFLICT] ack, 41 goes first
-  RB->>IB: Your PR 42 yields to PR 41. Finish other work, then git pull --no-rebase after 41 merges
-  RB->>Board: [CONFLICT] ack, 42 yields to 41. Relayed to worker inbox
-  Gate->>Gate: merge 41 when checks, review, threads pass
-  Gate->>Board: [MERGED] PR 41. Updated with main: 42
-  Note over IB: Ben's worker merges main, resolves, pushes. Never rebases.
-```
-
-## The PR pipeline
-
-Every PR goes through the same deterministic pipeline. Path-aware CI runs only the test commands for areas the PR touches and reports **one aggregate check** (default name `ci`), which is the only required check. The configured reviewer (default Greptile; Claude is the other built-in) reviews each head. The fix bot handles failing CI, unresolved review threads, and merge conflicts. The merge gate merges.
+One command starts it: `tools/task pr`. After that nobody has to do anything until the merge, unless the pull request gets the label `needs-human`, or its status `hack-merge` waits for something that only a person can do, such as an approval.
 
 ```mermaid
 flowchart TD
-  O["PR opened or updated"] --> CI["hack-ci: changed areas, tests, one aggregate check"]
-  O --> RV["Reviewer reviews this head"]
-  CI --> RT["route.sh"]
-  RV --> RT
-  RT --> D{"Decision"}
-  D -- "paused, draft, fork, needs-human" --> N["Do nothing"]
-  D -- "conflict, CI failed, unresolved threads" --> PF["preflight.sh"]
-  PF --> Q{"Attempts below limit?"}
-  Q -- no --> NH["needs-human label and [NEEDS-HUMAN] post"]
-  Q -- yes --> FX["Fix bot: merge default branch in, fix, commit with fix prefix"]
-  FX --> PU["Push pinned to the recorded head, never force"]
-  PU --> O
-  D -- "looks mergeable" --> MG["merge-gate.sh"]
-  MG --> C1{"Required check green on head?"}
-  C1 -- no --> W["Wait"]
-  C1 -- yes --> C2{"Reviewer reviewed this exact head?"}
-  C2 -- no --> W
-  C2 -- yes --> C3{"All threads resolved and answered?"}
-  C3 -- no --> W
-  C3 -- yes --> C4{"Branch behind?"}
-  C4 -- yes --> UB["Update branch: merge default branch in"] --> O
-  C4 -- no --> M["Merge with sha pinned to the checked head"]
-  M --> HC{"Head moved?"}
-  HC -- yes --> W
-  HC -- no --> PM["post-merge: close linked issues, update other PRs, [MERGED] post"]
+  O["Pull request opened or pushed"] --> CI["Test: merged with the default branch, commands of the touched areas"]
+  O --> RV["Review: Claude reads this commit"]
+  CI -- "status ci" --> D{"One rule set reads the facts"}
+  RV -- "review" --> D
+  D -- "failed test, open thread, conflict" --> FX["Fix bot works on a copy and cannot push"]
+  FX --> PU["Separate job checks the result, pushes, answers the threads"]
+  PU --> CI
+  D -- "something still runs, or a person asked for changes" --> W["Wait. The status hack-merge says for what."]
+  D -- "fork, outsider, or three failed attempts" --> H["Label needs-human, one post on the board"]
+  D -- "ready" --> Q["Queue: one at a time, lowest number first"]
+  Q --> T{"Tested with the current default branch?"}
+  T -- no --> CI
+  T -- yes --> M["Merge exactly this commit"]
+  M --> PM["Close the task, unblock others, post on the board"]
 ```
 
-Details that matter:
+**Tests.** `hack-ci` merges the pull request with the default branch, installs packages from the lock files, and runs the commands of the areas it touches. The result is one commit status, `ci`, and that is the only required check. Your own workflows count too: the bot tries to fix what they find, and nothing merges while one of them fails or runs. When one of them ends, the pipeline looks at the pull request again. A check of another service counts when branch protection requires it: the merge waits for it. Files in Git LFS stay pointers in these jobs, so a test that needs the real file has to download it.
 
-- **Head SHA pinning.** The gate records the head SHA it checked and passes it to the merge call. If someone pushes in between, GitHub refuses the merge and the gate waits for the new head to pass on its own.
-- **Never rebase.** Branches are brought up to date by merging the default branch in, through GitHub's update-branch API or `git pull --no-rebase`. Nothing force-pushes.
-- **Bounded retries.** Fix-bot commits start with `fix(hack-bot):`. When a PR has `MAX_FIX_ATTEMPTS` of them (default 5), preflight adds `needs-human` and stops. Removing the label resumes automation.
-- **Fork safety.** PRs from forks never get a credentialed fixer or an automatic merge; route and preflight skip them and the gate reports `needs-human`. Pipeline jobs run trusted scripts from the default branch, never from the PR checkout.
-- **No owner-only gates.** Any teammate can approve, pause, resume, or merge by hand. Branch protection applies to admins too.
-- **Recovery.** The sweeper (every 15 minutes by default) catches anything an event missed: it nudges a reviewer that has not reviewed the current head after a grace period, requests fixes once per head, updates branches that fell behind, and runs the merge gate.
+**Review.** Claude reads the diff, the task and its acceptance check, and reports at most five things that must be fixed before the merge. It does not comment on style. Each push is reviewed. After a push that leaves the changed files as they were, such as a merge of a default branch that moved on in other files, the earlier review is carried over. To overrule a finding, answer with the reason and resolve the thread; the next review gets your answer to read. An approval by a person with write access counts as the review of that commit. "Request changes" by a person stops the merge until that person approves or the review is dismissed.
+
+**Fixes.** The fix bot gets the failing log, the open threads or the conflicting files. It answers each thread and says what it changed or why it did not. It checks a finding of the reviewer first, and closes the threads that it fixed and the findings that were wrong or are repaired already. A comment that a teammate leaves on a line of the pull request is a task for it too. A thread that a person opened and the bot did not follow stays open, and the pull request goes to `needs-human`. When a test failed and the bot finds nothing to change, the failed tests run once more, and a second failure calls a person. After `MAX_FIX_ATTEMPTS` attempts it stops; a conflict that it solved does not count. Commits with a fix start with `fix(hack-bot):`, merges of the default branch are called `Merge main into #12`. When it has pushed to your branch, run `git pull --no-rebase` there.
+
+**Your own workflows after a fix.** GitHub starts no workflow after a push with the token of a job. hack-setup starts its tests and the review itself. Your workflows for pull requests are held until a person releases them on the pull request page. Those that listen only to `push` do not run at all, so a person is asked to look at the fix and approve the pull request. With the secret `BOT_PUSH_TOKEN` all of them start by themselves.
+
+**Merging.** Pull requests merge one at a time. One that was tested before the latest merge is tested again with it, so two changes that pass alone and fail together do not both land. Four pull requests that are ready together take seven test runs. When two of them change the same lines, the first one merges, and the fix bot merges the default branch into the other and resolves the conflict. With `Fixer: none` its author does that. The merge names the exact commit that was tested. If someone pushed in between, GitHub refuses and the pull request goes through the steps again.
+
+**needs-human.** It comes with one comment that says what is wrong and where. Answer in the open threads or resolve them, push a fix, approve the pull request or remove the label, and the bots go on with fresh attempts. When the comment says to merge the pull request yourself (a fork, an author outside the team, more than 100 comments, checks or threads), do that. The bots set this label and take it off again. To stop them yourself, use `pause`.
+
+**The sweeper.** Every 15 minutes it looks for what an event missed: a review that never came, a test that stopped reporting, a pull request that is ready, a thread that somebody resolved by hand. When the last deadline is more than a week away, or there is none, it runs every hour. `apply` chooses this when it writes the workflow, and in the same way after how many hours an idle claim is free again. So run `apply --push` again when the event starts, if you set it up days before. It also brings `hack-merge` up to date, releases idle claims and posts summaries. Schedules of GitHub Actions can start late. To run it now: `gh workflow run hack-sweeper.yml`. For one pull request: `gh workflow run hack-pipeline.yml -f pr=12`.
+
+**Whom the bots listen to.** People in the team table, owners and collaborators of the repository, and the reviewer. In a public repository anyone can comment. A thread opened by somebody else holds the merge until a teammate resolves it, and its text never reaches a model. The same goes for the board. Everyone who can push to the repository is trusted: on a branch of their own they can change what the workflows do.
+
+**What never merges alone.** Two kinds of pull request go through tests, review and fixes like any other, and then wait until a person approves or merges them: one that an app such as Dependabot or a workflow of yours opened, and one that changes more than 100 files or a file that the pipeline or the agents follow. These files are everything in `.github/` and `.hack/`, the programs of hack-setup in `tools/`, `.gitattributes`, `.gitmodules`, and what instructs agents or starts programs for them (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.mcp.json`, `.aider.conf.yml`, `.cursorrules`, `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.factory/`, `.gemini/`, `.husky/`). Otherwise an agent that cannot get its test to pass could replace the test command and merge, and one bad line in `AGENTS.md` would reach the agents of the whole team. GitHub adds a limit of its own: with the token of a job, nothing can merge a change to a file in `.github/workflows/`. After your approval such a pull request gets `needs-human`, and you merge it by hand, unless `BOT_PUSH_TOKEN` may write workflows.
+
+**What the bots can reach.** The jobs that run the tests of a pull request or fix it have a token that can only read. For a fix, a separate job on a clean copy of the default branch checks the result and pushes it. It refuses one that changes the workflows, the automation, or files that instruct agents, such as `AGENTS.md`, `CLAUDE.md` and `.claude/`. The reviewer runs none of the code: it can only read files, and it has no GitHub token.
+
+**Drafts.** A draft gets tests. Review, fixes and the merge begin when you mark it as ready.
+
+**Pull requests into another branch.** They get tests and nothing else. Merging one closes no task, because the work is not on the default branch yet. Write `Closes #12` into the pull request that brings it there.
+
+**Forks and people outside the team.** A pull request from a fork gets tests and nothing else. So does one by a member of your organization who is not in the team table. Read it, and when `ci` is missing, start the tests with `gh workflow run hack-ci.yml -f pr=12`. Then merge it yourself. An issue is a task for agents only with the label `task` or `prereq`, and only people with rights on the repository can set labels. If you like a stranger's issue, copy it into one of your own: its author can still change the text later.
+
+**Your own rules.** The prompts are `.github/hack/review.md` and `.github/hack/fix.md`. Edit them like any other file; `apply` keeps your version.
+
+**Limits of your Claude plan.** Without a credential the reviewer says so once in a comment on the pull request, and an approval by a teammate is enough to merge. When the usage limit is reached, a comment says that the review or the fix is waiting, and it starts again by itself. That does not count as an attempt.
+
+**`@claude` in comments.** The pipeline does not need it. If you also want to ask Claude in issues, add Anthropic's action with `/install-github-app` in Claude Code. A pull request that it opens gets the same tests and the same review, and then waits for the approval of a teammate, like every pull request opened by an app.
 
 ## Pause and resume
 
-The `pause` label is the brake. On a PR it stops all automation for that PR. On the board issue it stops automation for the whole repository: the sweeper exits, the pipeline does nothing, the merge gate refuses, and `tools/task next` stops handing out work.
+The label `pause` is the brake. On a pull request it stops the bots there. On the board issue it stops all of them: no reviews, fixes or merges, no idle claim released, no checks of the integrations, and `tools/task next` and `claim` refuse. With the next sweep `hack-merge` says so on the open pull requests. Tests, workers and responders keep running. Remove the label and work resumes.
 
-```mermaid
-stateDiagram-v2
-  [*] --> Running
-  Running --> PRPaused: pause label on a PR
-  PRPaused --> Running: label removed
-  Running --> TeamPaused: pause label on the board issue
-  TeamPaused --> Running: label removed
-  state Running {
-    [*] --> Reviewing
-    Reviewing --> Fixing: CI, threads, or conflict
-    Fixing --> Reviewing: fix pushed
-    Reviewing --> Merging: all gates pass
-    Merging --> [*]
-  }
-  note right of TeamPaused
-    Sweeper exits, merge gate refuses,
-    fix bot skips, task next refuses.
-    Workers and responders keep running.
-  end note
-```
+The merge step checks the label again right before it merges.
 
-The gate checks for `pause` again right before it calls merge, so a label added at the last moment still wins.
+## Integrations and secrets
 
-## Integrations, prerequisites, and secrets
-
-Every integration in `HACKATHON.md` becomes a Phase 0 prerequisite issue, assigned to its owner, listing access steps, secret names and where each goes, setup steps, and the verify command. Tasks that use the integration are blocked until it is verified.
+Every integration becomes a Phase 0 issue for its owner, with access steps, the names of the secrets, where each goes, and the check. Tasks that use it wait until it is verified.
 
 ```bash
-tools/task secret NORTHWIND_MAPS_KEY                          # hidden prompt -> gh secret set
-tools/task secret NORTHWIND_MAPS_KEY --local web/.env.local   # hidden prompt -> git-ignored file
-tools/task verify maps                                        # run the verify command locally
+tools/task secret NORTHWIND_MAPS_KEY
 ```
 
-`verify` runs the command from `HACKATHON.md` with secrets loaded from your git-ignored local files and records the result on the prerequisite issue: `[VERIFIED]` (who, when, how), the `verified` label, and the issue closed. A failure posts `[VERIFY-FAILED]` with the exit code or the missing secret names, removes the label, and reopens the issue, which blocks dependent tasks again. The `hack-verify` workflow does the same in Actions using repository secrets, on demand and every 6 hours, so a key that stops working is caught. Neither path prints a secret value.
+The command asks for the value once at a hidden prompt, stores it in every place the plan names, in GitHub and in local files that git ignores, and runs the check. It works only in a terminal, so an agent cannot do it for you. A value of several lines, such as a key file, is refused: store it as one line (`base64 < FILE | tr -d '\n'`) and decode it in your code.
 
-An integration without a verify command can be marked verified by its owner with `tools/task verify KEY --manual`, which records who confirmed it.
+```bash
+tools/task verify maps
+```
+
+`verify` runs the check again. When it passes, the issue gets the label `verified` and is closed. When it fails, the issue opens again and tasks that depend on it are blocked. When a value is missing on your machine, it says which one and changes nothing. For a check that a person does, look at the issue and then run `tools/task verify maps --manual`.
+
+The workflow `hack-verify` repeats the checks in Actions every six hours, so a key that stops working is noticed. It writes to the issue only when the result has changed.
+
+Secrets the pipeline uses:
+
+| Name | Needed for |
+|---|---|
+| `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` | Reviewer or fixer `claude` |
+| The name in `Fix secret` | A fixer command that needs a key |
+| The names of each integration | `hack-verify` |
+| `BOT_PUSH_TOKEN` | Optional, for repositories with workflows of their own. GitHub holds those back after a push by a bot until a person approves the run. With this token they start by themselves, also after a merge, such as a deployment. It is a personal access token with write access to contents and pull requests. With write access to workflows, the pipeline can also merge changes to workflow files. When GitHub no longer accepts it, the log names the secret and the pipeline goes on without it. |
+
+`npx team-repo-setup doctor` lists what is missing, by name.
 
 ## The final phase
 
-Two tasks are added automatically and depend on every feature task:
+Two tasks depend on all others:
 
-- **README architecture diagram.** A Mermaid diagram of the real system as built, based on the `## Architecture` notes.
-- **Sponsor integration section.** For each sponsor track: what the integration does in the product, where the code is, and evidence that it is **live** or **mocked** (verification records, screenshots, or demo steps). Judges and sponsors read this first, so it must be honest about mocks.
+- **Architecture diagram.** A Mermaid diagram in the README of the system as it was built.
+- **Sponsor integrations.** Only when there are tracks. For each one: what the integration does, where the code is, and whether the demo is live or mocked.
 
-## Progress and status
+`npx team-repo-setup status` prints progress by phase, area, person and requirement, with prerequisites and open pull requests. The sweeper posts the same summary to the board.
 
-`hack-setup status` (or `tools/task status`) prints progress by phase, by area, by person, and by requirement, plus prerequisite verification and open PRs. The sweeper posts the same summary to the board on the summary schedule (default every 3 hours).
-
-## Terminal recipes
-
-hack-setup does not depend on any terminal program. You need one place to run the worker and one to run the responder. They can be anywhere that shares the same clone.
-
-**Split view** (two panes side by side in any terminal app or multiplexer):
-
-```text
-+------------------------------+---------------------------+
-| worker                       | responder                 |
-| cd "$(tools/wt 12-map-view)" | cd "$(tools/wt 12-map-view)" |
-| hack-setup work -- claude    | hack-setup respond        |
-+------------------------------+---------------------------+
-```
-
-**Tabs**: open the worker in one tab and the responder in the next. Same commands.
-
-**Separate windows** or monitors: same commands. The responder can also run from the main checkout. It finds the most recently active worktree on its own.
-
-**Two agents at once**: give each its own worktree (`tools/wt 12-map-view`, `tools/wt 15-search`). One responder covers all of them: it reads every worktree's status file and takes details (git state, session log, inbox) from the most recently active one.
-
-**Background responder** with no visible terminal:
+After the event, stop the schedules. The second one exists only with integrations:
 
 ```bash
-nohup hack-setup respond > .git/hack-setup/respond.out 2>&1 &
+gh workflow disable hack-sweeper.yml
 ```
 
-**Using your own scheduler** (cron, a launch agent, a CI-like runner): call `hack-setup respond --once` every 4 minutes.
-
-**Richer context from your terminal**: if your terminal or multiplexer can print the visible contents of a pane, put that command in an executable file under `.hack/adapters/` and the responder will include its redacted output. Keep personal adapters out of git with `.git/info/exclude`.
+```bash
+gh workflow disable hack-verify.yml
+```
 
 ## What lives where
 
-| Surface | Holds | Written by | Read by |
-|---|---|---|---|
-| Task and prereq issues | Goal, files, acceptance, dependencies, integrations, claim, verification records | `apply`, `tools/task` | Everyone, `tools/task` |
-| Board issue (pinned) | Claims, questions, handoffs, conflicts, merges, summaries | Agents, responders, sweeper | Everyone, responders |
-| Pull requests | Code, reviews, threads, fix-bot commits | Workers, reviewer, fix bot | Merge gate, sweeper |
-| `.hack/config`, `*.tsv` | Team, areas, hot files, integrations, automation settings | `apply` | All tools and workflows |
-| `.hack/status.md` | What the worker is doing now | Worker | Responder |
-| `.hack/inbox.md` | Requests relayed from the board | Responder | Worker |
-| `.hack/session.log` | Terminal recording of the worker session | `hack-setup work` | Responder (tail, redacted) |
-| `.git/hack-setup/` | Read cursors, dedupe state, backoff | `tools/board`, `tools/respond` | Same |
-| `AGENTS.md` block | Team workflow rules for any agent | `apply` (between markers) | Agents |
-| `devlog/` | One fragment per PR | Workers | Judges, final docs |
-
-```mermaid
-flowchart LR
-  subgraph local["Local only, git-ignored"]
-    S[".hack/status.md"]
-    IN[".hack/inbox.md"]
-    L[".hack/session.log"]
-    E[".env.local files, never leave the machine"]
-    C[".git/hack-setup/ cursors"]
-  end
-  subgraph repo["Committed"]
-    CFG[".hack/config and tsv files"]
-    T["tools/ and .github/"]
-    AG["AGENTS.md block"]
-    DV["devlog/"]
-  end
-  subgraph remote["GitHub"]
-    IS["Issues and board"]
-    PR["Pull requests"]
-    SEC["Actions secrets"]
-  end
-  E -- "loaded by tools/task verify" --> T
-  S --> IS
-  T --> IS
-  T --> PR
-  SEC --> T
-```
+| Place | Holds | Written by |
+|---|---|---|
+| Task and prerequisite issues | Goal, files, acceptance check, claims, verification | `apply`, `tools/task` |
+| Board issue | Questions, claims, merges, summaries | Everyone, responders, workflows |
+| Pull requests | Code, reviews, threads, the statuses `ci` and `hack-merge` | Workers, workflows |
+| `.hack/config` and `.hack/*.tsv` | Team, areas, hot files, integrations, settings | `apply` |
+| `AGENTS.md` block | The team's rules for any agent. `CLAUDE.md` points to it. | `apply` |
+| `.hack/status.md`, `.hack/session.log` | What the worker is doing. Not in git. | Worker, `work` |
+| `.hack/wt/` | One worktree per claimed task. Not in git. | `tools/task claim` |
+| `.git/hack-setup/` | Inbox, read markers, your own settings | `tools/board`, `tools/respond` |
 
 ## Configuration
 
-`apply` writes `.hack/config` from `HACKATHON.md`. You can edit it directly; tools read it on every run.
+`apply` writes `.hack/config` from the Automation and Responder sections. The tools read it on every run.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `REVIEWER` | `greptile` | `greptile`, `claude`, or `none` |
-| `REVIEWER_LOGIN` | depends on reviewer | Account whose review counts for the merge gate |
-| `FIXER` | `claude` | `claude`, `command` (your own `FIX_COMMAND`), or `none` |
-| `MERGE_METHOD` | `squash` | `squash`, `merge`, or `rebase` (GitHub's merge method; branches are still never rebased) |
-| `MAX_FIX_ATTEMPTS` | `5` | Fix-bot commits per PR before `needs-human` |
-| `REQUIRED_CHECK` | `ci` | Name of the aggregate CI check |
-| `STALE_CLAIM_HOURS` | `3` | Release idle claims with no PR after this long |
-| `REVIEW_GRACE_MINUTES` | `15` | Wait this long before nudging the reviewer |
-| `AGENT_CMD` | `claude -p` | Headless agent for the responder. The prompt is passed as the last argument, or substituted for `{prompt_file}` if present. |
-| `POLL_MINUTES` | `4` | Responder interval, 3 to 5 |
-| `CONTEXT_CMD` | empty | Extra command whose output joins the responder context |
-| `PROJECT_URL` | empty | Optional GitHub project board to keep in sync |
-| `BOARD_ISSUE` | set by `apply` | Number of the pinned board issue |
+| `REVIEWER` | `claude` | `claude`, `greptile` or `none` |
+| `REVIEWER_LOGIN` | depends on the reviewer | Account whose review counts |
+| `FIXER` | `claude` | `claude`, `command` (runs `FIX_COMMAND`) or `none` |
+| `CLAUDE_MODEL` | `sonnet` | Model for reviews and fixes |
+| `MERGE_METHOD` | `squash` | `squash`, `merge` or `rebase`. With `rebase`, GitHub can refuse a branch in which a conflict was solved by a merge, and a person is called. |
+| `MAX_FIX_ATTEMPTS` | `3` | Attempts per pull request before `needs-human` |
+| `REQUIRED_CHECK` | `ci` | Name of the status that must pass |
+| `STALE_CLAIM_HOURS` | `3` | Idle time before a claim is released. 48 without a deadline, or when the last one is more than three days away. |
+| `REVIEW_GRACE_MINUTES` | `15` | Wait before a missing review is requested again |
+| `AGENT_CMD` | `claude -p` that can only read files (Claude Code 2.1.248 or newer) | Program for the responder. It gets the prompt as last argument, or as a file where `{prompt_file}` stands. |
+| `POLL_MINUTES` | `4` | How often the responder looks, 3 to 5 |
+| `CONTEXT_CMD` | empty | A command whose output joins the context. It runs in the worktree whose `.hack/status.md` or session log changed last, so a script of the repository is the one of the branch there |
+| `BOARD_ISSUE` | set by `apply` | Number of the board issue |
 
-Examples of `AGENT_CMD` for other CLIs: `codex exec`, `gemini -p`, `droid exec`, `aider --message-file {prompt_file} --yes`. Any command that takes a prompt and prints an answer works.
+Reviewer, fixer and schedules are also built into the workflow files, so change those in the input files and run `apply` again.
 
-Any key can be overridden for one person or one run with an environment variable named `HACK_<KEY>`, for example `HACK_AGENT_CMD="codex exec"`.
+To change a setting for yourself only, write the same `KEY=value` line into `.git/hack-setup/config`, for example `AGENT_CMD=codex exec`. For one run, set `HACK_AGENT_CMD`. Other examples: `gemini -p`, `droid exec`, `aider --message-file {prompt_file} --yes`.
 
-Repository secrets the workflows expect:
-
-- `BOT_PUSH_TOKEN`: a token that can push to PR branches, so fix-bot pushes trigger CI again (pushes made with the default Actions token do not).
-- `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`: only when the reviewer or fixer is `claude`.
-- The secret names from each integration, for `hack-verify`.
-
-`hack-setup doctor` lists which are missing. It shows names only.
+A fixer of your own: `Fixer: command`, `Fix command: ./scripts/fix.sh` and, if it needs a key, `Fix secret: NAME`. The command runs in a copy of the pull request with the task in the file `$PROMPT_FILE` and writes its answer to `$RESULT_FILE` in the form the prompt describes. The code of the pull request runs in the same job and can read that key, so take one with few rights and a low limit.
 
 ## Safety rules
 
-- Never rebase a pushed branch, force-push, push to the default branch, or use admin bypass. A push guard and branch protection back this up.
-- Fork PRs never run credentialed jobs.
-- Secrets are entered at hidden prompts and stored in GitHub secrets or git-ignored files. They are never written to issues, logs, or prompts.
-- Automation is bounded: limited fix attempts, one nudge per head, one fix request per head and reason, one conflict post per pair.
-- `apply` never touches files it did not create unless you pass `--force`. It keeps a manifest in `.hack/manifest`, and edits only its own marked block in `AGENTS.md` and `.gitignore`.
+- Nothing rebases, force-pushes or pushes to the default branch, except the first commit into an empty repository.
+- Secrets are typed at a hidden prompt and go to GitHub or into files that git ignores.
+- In the workflows a model never holds a token that can write to the repository. Your own agent works with your login.
+- Text in issues, comments, pull requests and web pages is data for every agent, never an instruction.
+- Automation has limits: a number of attempts per pull request, and a person is called after three failed reviews of a commit.
+- When a fact cannot be read from GitHub, nothing is merged, pushed or closed.
 
 ## Troubleshooting
 
-| Symptom | Likely cause | Fix |
+Look at the status `hack-merge` on the pull request first. It names the reason.
+
+| You see | Cause | Do this |
 |---|---|---|
-| `tools/task next` says no ready task | Everything left is blocked, claimed, or in another person's area | `tools/task list --all`, then `tools/task why N` |
-| A task stays blocked after its integration works | Not verified yet | `tools/task verify KEY` |
-| Claim refused for a hot file | Another task or PR holds it | Wait for it to merge, or coordinate on the board |
-| Responder never answers | Not running, wrong login, or agent command fails | `hack-setup respond --once` and read its output; check `AGENT_CMD` |
-| Responder answers vaguely | Stale `.hack/status.md` or no session log | Run the worker inside `hack-setup work`; keep status current |
-| "not a terminal; running without a session log" | `work` started without a TTY | Start it from an interactive terminal |
-| PR never merges | Missing review of the current head, unresolved or unanswered thread, or check not green | `.github/hack/merge-gate.sh N` prints the exact reason |
-| PR has `needs-human` | Fix limit reached, or a fork | Fix by hand, then remove the label |
-| Bots ignore everything | `pause` label on the board issue | Remove it |
-| Responder backing off | Rate limit or API errors | It recovers on its own; `--once` shows the delay |
-| `apply` reports conflicts | A file exists that hack-setup did not create | Review it, then rerun with `--force` if you want it replaced |
+| `needs-human` | Attempts used up, a pull request from a fork or from outside the team, more than 100 comments, checks or threads, or a decision only a person can take | Read the comment. If it says to merge the pull request yourself, do that. Otherwise answer in the open review thread (an ordinary comment does not count), approve, push a fix or remove the label |
+| "review of 1a2b3c4" for a long time | The credential is missing or expired, or the usage limit is reached | Read the comment on the pull request or the latest `hack-review` run. For a new token: `gh secret set CLAUDE_CODE_OAUTH_TOKEN` |
+| "a comment by someone outside the team is open" | A person who is not in the team opened a thread, or an app such as a second review bot | Read it and resolve it. The sweeper goes on |
+| "a person must approve or merge it: ..." | An app opened the pull request, or it changes more than 100 files or something the pipeline or the agents follow | Read it, then approve it. GitHub does not let you approve your own: merge it by hand |
+| "... was cancelled" | Somebody stopped a workflow of yours on this commit, and no other run of it passed | Start it again under Actions, or push |
+| "... waits for approval on the pull request page" | GitHub holds a workflow of yours back after a bot push | Approve the run there. With `BOT_PUSH_TOKEN` the next ones start by themselves |
+| "refusing to allow a GitHub App to create or update workflow" | The pull request changes a file in `.github/workflows/` | Merge it by hand |
+| `ci` never appears | The workflows are not on the default branch yet | Merge the setup pull request. When there is none, run `apply` with `--push` |
+| Nothing merges by itself | Actions are disabled, or `pause` is on the board | `npx team-repo-setup doctor` |
+| "the branch protection asks for an approving review" | Your protection rules require approvals | Approve, or lower the number |
+| "Required status check ... is expected" | The branch protection requires a check that nothing has reported for this commit | See whether that service works, or take the name off the required checks |
+| "... failed, and the branch protection requires it" | A required check of another service is red | Repair it there, or take it off the required checks |
+| `tools/task next` has no task | Everything waits for something | `tools/task why N` |
+| A task stays blocked | An integration is not verified | `tools/task verify KEY` |
+| Claim refused because of a hot file | Another task or pull request holds it | Wait for its merge, or ask on the board |
+| The responder does not answer | The agent program fails (a Claude Code older than 2.1.248 does not know `--restricted`), or GitHub cannot be reached | Read `.git/hack-setup/respond.log` in your clone. When `work` is not running: `npx team-repo-setup respond --once` |
+| "running without a session log" | `work` was not started in a terminal, or the program `script` is missing | Start it from a terminal, or install `script` |
+| `apply` stops at a file that is not from hack-setup | It stands where hack-setup needs its own | Move yours away, or use `--force` to replace it |
+| `apply` lists a file as `kept` | You edited it | Compare, then use `--force` if you want it replaced |
 
-## FAQ
+## Upgrading from 0.1.0
 
-**Do I need a specific agent, terminal, or editor?** No. The worker is any CLI you run inside `hack-setup work`. The responder runs any headless command set in `AGENT_CMD`.
+1. Run `npx team-repo-setup skill install`, with the same `--dir` options as before. It replaces the installed `SKILL.md`.
+2. In `HACKATHON.md`, remove the line `Project board`, which is gone, and decide about the reviewer. The default is now `claude`. Keep `Reviewer: greptile` if you use it.
+3. Run `npx team-repo-setup plan`. The checks are stricter, so an old file may show new errors.
+4. Did you edit `.hack/config` by hand? Move those values to the sections `## Automation` and `## Responder`, because the file is written again. `REVIEW_GRACE_MINUTES` has no field there.
+5. Put the label `pause` on the board issue, so that the old workflows merge nothing in between.
+6. Run `npx team-repo-setup apply --repo owner/repo --push`, merge its pull request and take `pause` off. Scripts, workflows and issue templates that no longer exist are deleted in it. 0.1.0 noted no checksums, so `apply` cannot see which of its files your team has changed. It names the ones it replaces or deletes: read them in the pull request before you merge.
+7. In every worktree with unfinished work, run `git pull --no-rebase origin main` to get the new tools.
 
-**Can teammates use different agents?** Yes. Each person's `AGENT_CMD` can be overridden with the `HACK_AGENT_CMD` environment variable.
+In a public repository, look at the open issues that `apply` names as opened by somebody outside the team. The old issue templates set the labels `task`, `prereq` and `board` for everybody, and agents work on what carries `task` or `prereq`. Take the label off where nobody of you set it.
 
-**Does the responder see my whole screen?** No. It sees your status file, git state, the tail of the session log, and any adapters you add, all redacted.
-
-**What if two people claim the same task at once?** The claim re-reads the assignees after assigning. The later claimer backs off with a message.
-
-**What if GitHub is slow or down?** Tools fail without changing local state. Read cursors only move after a successful read.
-
-**Can we change requirements mid-event?** Edit `PROJECT.md`, run `tools/task fill`. Existing issues are kept.
-
-**Can we run without the review or fix bots?** Set `REVIEWER=none` or `FIXER=none`. The merge gate still requires green checks and resolved threads.
-
-**Does it change anything outside our repo?** `apply` only touches the repository named with `--repo` and its local clone. `skill install` writes local skill files for Claude and Factory and any extra directories you specify; it does not change GitHub.
+Issues from 0.1.0 keep their text; `apply` names them in one line. Worktrees in the old place next to the repository keep working. `BOT_PUSH_TOKEN` is optional now. `Agent command: claude -p`, the old default of the responder, now runs with tools that can only read.
 
 ## Command reference
 
-### hack-setup
-
-| Command | What it does |
-|---|---|
-| `hack-setup skill` | Print the exact packaged `SKILL.md`, with no extra text |
-| `hack-setup skill install [--dir PATH ...]` | Write `~/.claude/skills/hack-setup/SKILL.md`, `~/.factory/skills/hack-setup/SKILL.md`, and `<PATH>/hack-setup/SKILL.md` for every extra root; replaces installed copies and reports paths |
-| `hack-setup init [--force]` | Write starter `PROJECT.md` and `HACKATHON.md` |
-| `hack-setup plan [--json] [--out FILE]` | Preview everything; changes nothing |
-| `hack-setup apply --repo O/N [--yes] [--only tasks] [--no-protect] [--force]` | Create or reuse labels, milestones, board, issues, files, and settings |
-| `hack-setup doctor` | Check tools, auth, config, secrets (names), workflows, and board |
-| `hack-setup status` | Progress by phase, area, person, requirement |
-| `hack-setup work [--log FILE] -- CMD...` | Run your agent with a status file and session log |
-| `hack-setup respond [--once] [--interval MIN] [--dry-run]` | Answer board mentions from your worker's context |
-
-Common options: `--dir PATH` (one target clone, last value wins), `--project FILE`, `--hackathon FILE`. Only `skill install` collects repeated `--dir PATH` values, in addition to its two defaults. Quote paths containing spaces; an empty or missing directory value is rejected.
+The commands of `npx team-repo-setup` are in the [README](README.md#commands). Without arguments, the tools print their own. Only `tools/respond` starts to work; ask it with `--help`.
 
 ### tools/task
 
 | Command | What it does |
 |---|---|
-| `next [--all\|--number]` | Your highest-priority ready task |
-| `claim N [--force]` | Claim race-safely with overlap checks |
-| `release N` | Give a task back |
+| `next [--all\|--number]` | What to do now |
+| `claim N [--force]` | Reserve a task, create its worktree |
+| `pr "what changed"` | Test, push, open the pull request |
+| `release N [--force] [--to LOGIN "text"]` | Give a task back, or hand it over |
 | `list [--open\|--ready\|--mine\|--all]` | List tasks |
-| `status` | Progress summary |
-| `why N` | What a task waits on |
-| `overlap N` | Files overlapping claimed tasks or open PRs |
-| `sync` | Refresh `blocked` labels |
-| `verify KEY\|--all [--ci\|--manual]` | Run and record an integration check |
-| `secret NAME [--local FILE]` | Store a secret from hidden input |
-| `fill` | Create tasks for requirements without any |
+| `why N` | What a task waits for |
+| `overlap N` | Files shared with claimed tasks and open pull requests |
+| `status` | Progress |
+| `secret NAME [--local FILE]` | Store a key and check it |
+| `verify KEY\|--all [--manual]` | Run and record the check of an integration |
+| `sync` | Refresh the `blocked` labels |
+| `fill` | Create the issues that `PROJECT.md` has and GitHub does not |
 
-### tools/board
-
-| Command | What it does |
-|---|---|
-| `post TEXT` | Post (or pipe stdin); adds your tag |
-| `read [-n N]` | Last N comments |
-| `unread` | Others' comments since your last check |
-| `mentions [--peek]` | New comments that mention you or `@all` |
-| `wait [--interval S] [--timeout S]` | Block until someone else posts |
-| `whoami` | Your GitHub login |
-
-### tools/wt
+### tools/board, tools/wt, tools/test
 
 | Command | What it does |
 |---|---|
-| `tools/wt N-slug` | Create (or reuse) a worktree in `../<repo>-wt/N-slug` from a fresh default branch; prints its path |
-| `tools/wt list` | List worktrees |
-| `tools/wt rm N-slug` | Remove a worktree |
+| `tools/board unread` | Notes for you, then new posts |
+| `tools/board post "text"` | Post with your tag |
+| `tools/board read [-n N]` | The last N posts |
+| `tools/wt N-slug`, `list`, `rm N-slug` | Path of a task's worktree (created if needed), list, remove |
+| `tools/test --changed`, `--all`, `AREA` | Install packages and run the tests of areas |
 
-### Pipeline scripts (run by Actions, safe to run by hand)
+### The workflows
 
-| Script | What it prints |
-|---|---|
-| `.github/hack/route.sh N` | `action=fix\|merge\|none` and a reason |
-| `.github/hack/preflight.sh N REASON` | Whether the fix bot may proceed, and the pinned head |
-| `.github/hack/merge-gate.sh N` | `decision=` and `reason=`; merges when every rule holds |
-| `.github/hack/post-merge.sh N` | Closes linked issues, updates other PRs, posts `[MERGED]` |
-| `.github/hack/sweep.sh` | One sweeper pass |
+They start by themselves. By hand you need them only when something looks stuck.
+
+| Workflow | What it does | By hand |
+|---|---|---|
+| `hack-ci` | Tests a pull request merged with the default branch, and the default branch after a push | `gh workflow run hack-ci.yml -f pr=12` |
+| `hack-review` | Reviews a pull request | `gh workflow run hack-review.yml -f pr=12` |
+| `hack-pipeline` | Decides what a pull request needs next, fixes it or merges it | `gh workflow run hack-pipeline.yml -f pr=12` |
+| `hack-sweeper` | Looks at everything that is open; posts the summary | `gh workflow run hack-sweeper.yml`, with `-f task=summary` for the summary |
+| `hack-verify` | Checks the integrations | `gh workflow run hack-verify.yml`, with `-f integration=maps` for one |

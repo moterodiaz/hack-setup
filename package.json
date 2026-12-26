@@ -1,7 +1,7 @@
 {
   "name": "team-repo-setup",
-  "version": "0.1.0",
-  "description": "Turn two markdown files into a self-running hackathon repo: message board, task backlog, prerequisite tracking, agent responders, and an automatic PR pipeline.",
+  "version": "0.2.0",
+  "description": "Turn an idea into a GitHub repository where a small team and their coding agents can start at once: a researched plan, issues, a message board, tests, and a pipeline that reviews, fixes and merges pull requests.",
   "license": "MIT",
   "type": "module",
   "repository": {
@@ -13,10 +13,12 @@
     "url": "https://github.com/moterodiaz/hack-setup/issues"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "prepublishOnly": "npm test && node test/pack.mjs"
   },
   "bin": {
-    "hack-setup": "bin/hack-setup.js"
+    "hack-setup": "bin/hack-setup.js",
+    "team-repo-setup": "bin/hack-setup.js"
   },
   "files": [
     "bin/",
@@ -36,6 +38,9 @@
     "github",
     "agents",
     "automation",
-    "cli"
+    "cli",
+    "claude",
+    "code-review",
+    "ci"
   ]
 }
