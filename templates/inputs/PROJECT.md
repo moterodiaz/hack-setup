@@ -1,7 +1,7 @@
 # Project: <Project name>
 
-<!-- hack-setup input. Fill each section; keep the headings. Tables and "- Key: value" bullets are parsed.
-     See examples/PROJECT.md in the team-repo-setup npm package for a complete example. -->
+<!-- Replace everything in <...>, then run: npx team-repo-setup plan
+     It changes nothing and names the mistakes it finds. -->
 
 ## Brief
 
@@ -9,17 +9,17 @@
 
 ## Team
 
-<!-- Login is the GitHub login. Owns lists paths (end directories with /). Area owners are
-     derived from these paths. -->
+<!-- Owns paths; write folders with a trailing /. Use real GitHub logins. -->
 
 | Name | Login | Role | Owns |
 |---|---|---|---|
-| <Name> | <github-login> | <Lead, backend> | contracts/, api/ |
+| <Name> | <github-login> | <Lead, backend> | contracts/, api/, web/ |
 
 ## Shared contracts and hot files
 
-<!-- Kind is "contract" (shared types or schemas; changes land first in their own PR) or "hot"
-     (a file many tasks touch, such as a root manifest). Both need an exclusive claim. -->
+<!-- Kind is "contract" (shared types or schemas; a task that names one runs before the others
+     in its phase that share a file with it) or "hot" (a file many tasks touch, such as a root manifest).
+     Both need an exclusive claim. -->
 
 | Path | Kind | Owner | Notes |
 |---|---|---|---|
@@ -30,31 +30,35 @@
 | Phase | Name | Goal |
 |---|---|---|
 | 1 | Core loop | <The smallest end-to-end demo> |
-| 2 | Sponsor features | <Sponsor integrations working end to end> |
+| 2 | Polish | <What makes the demo convincing> |
 
 ## Test commands
 
-<!-- One row per area. CI runs an area's command only when files under its paths change. -->
+<!-- One row per area. Command true means tests are intentionally not needed. -->
 
 | Area | Paths | Command |
 |---|---|---|
 | contracts | contracts/ | `npm test --workspace contracts` |
 | api | api/ | `npm test --workspace api` |
+| web | web/ | `npm test --workspace web` |
 
 ## Requirements
 
-<!-- One "### REQ-<id>: Title" per requirement. Optional "Tasks:" splits it into several PRs:
-     "Title | area: x | files: a/, b.ts | depends: REQ-1 | integrations: key | acceptance: ..." -->
+<!-- Requirement fields: Area, Phase, Goal, Files, Acceptance, Depends on, Integrations, Tasks.
+     For Tasks, separate fields with " | ": area, files, depends, integrations, acceptance.
+     Every task names its own files, because tasks that share a file or folder run one after the other. -->
 
 ### REQ-1: <First requirement>
 - Area: api
 - Phase: 1
-- Files: api/feature/
+- Goal: <Why this matters, in one or two sentences. Start an assumption with Guess:>
 - Acceptance: `npm test --workspace api -- feature` passes
 - Depends on: none
 - Integrations: none
+- Tasks:
+  - <Short title> | files: api/store.js | acceptance: `npm test --workspace api -- store` passes
+  - <Short title> | area: web | files: web/list.js | depends: REQ-1:1 | acceptance: <what a person sees>
 
 ## Architecture
 
-<Bullets describing components, how they talk, and external services. The final
-architecture-diagram task checks these against the merged code.>
+<Bullets describing components, how they talk, and external services. The final architecture-diagram task checks these against the merged code.>

@@ -1,18 +1,10 @@
 # Hackathon: <Event name>
 
-<!-- hack-setup input. Never put credential values here; only secret NAMES.
-     See examples/HACKATHON.md in the team-repo-setup npm package for a complete example. -->
-
-## Channels
-
-| Channel | Where | Use |
-|---|---|---|
-| Team chat | <where your team talks> | Quick human coordination |
-| Message board | Pinned GitHub issue (created by hack-setup) | Agent claims, questions, handoffs |
+<!-- Keep secret names only. Integration fields: Name, Owner, Access, Secrets, Setup, Verify, Mock, Docs. -->
 
 ## Sponsor tracks
 
-<!-- Criteria are separated by semicolons. Integrations are keys from the section below. -->
+<!-- Criteria use semicolons. -->
 
 | Track | Sponsor | Criteria | Integrations |
 |---|---|---|---|
@@ -20,9 +12,8 @@
 
 ## Integrations
 
-<!-- One "### <key>" per sponsor product or credential. Each becomes a Phase 0 issue for its owner.
-     Secrets: NAME -> destination(s). Verify: a command that exits 0 when access works; it may use
-     the secret as an environment variable. -->
+<!-- One integration per ### heading. Secrets may use NAME -> destinations; defaults are GitHub Actions secret and .env.local.
+     Verify may start with manual. -->
 
 ### <key>
 - Name: <Product name>
@@ -47,15 +38,10 @@
 
 ## Automation
 
-- Reviewer: greptile
-- Fixer: claude
-- Merge method: squash
-- Max fix attempts: 5
-- Stale claim hours: 3
-- Sweep cron: */15 * * * *
-- Summary cron: 0 */3 * * *
+<!-- Defaults: Reviewer claude, Fixer claude, Claude model sonnet. Optional: Fix secret, Fix command,
+     Merge method, Max fix attempts, Stale claim hours, Sweep cron, Summary cron. -->
 
 ## Responder
 
-- Agent command: claude -p
+<!-- Agent command defaults to: claude -p --restricted --tools "Read,Glob,Grep" --strict-mcp-config -->
 - Poll minutes: 4
