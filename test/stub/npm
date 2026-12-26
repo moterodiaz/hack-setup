@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# A pretend npm. "npm test --workspace NAME" fails when a file of that folder has the word BROKEN in it; everything else succeeds.
+[ "${1:-}" = test ] || exit 0
+if grep -rn BROKEN "${3:-.}"; then
+  echo "npm test: FAIL"
+  exit 1
+fi
+echo "npm test: PASS"
