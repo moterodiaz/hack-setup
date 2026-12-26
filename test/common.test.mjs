@@ -450,65 +450,201 @@ test('tools/test --changed tests what differs from the default branch, committed
   assert.deepEqual(changed(), [0, 'a b c d e f', '']);
 });
 
-// Commands that write down how and where they are called. The global ones of npm and pip bring the command that they install.
+test('tools/test fails for an area that this branch empties and skips one that nobody has begun or that has no test', (t) => {
+  const repo = fixture(t, { 'old/[id]/x': '', 'apps/package.json': '', 'apps/web/x': '', 'docs/x': '',
+    '.hack/config': 'DEFAULT_BRANCH=trunk\n', '.hack/areas.tsv': 'old\told/[id]/\tnpm test\nweb\tapps/web/\tnpm test\n'
+      + 'docs\tdocs/\tnpm test\nnew\tnew/\tpytest\nart\told/\ttrue\nbare\told/\t\n' });
+  const files = 'no tracked files under area paths';
+  const packages = 'no package.json in root or area directories';
+  const advice = 'any more. If that is meant, change the area in PROJECT.md, '
+    + 'run npx team-repo-setup apply --repo OWNER/NAME and commit what it writes.\n';
+  const skip = (name, reason) => `${name}: skipped (${reason})\n${name}: PASS\n`;
+  const others = skip('docs', packages) + skip('new', files) + skip('art', files) + skip('bare', files);
+  const skipped = { code: 0, err: '', out: skip('old', files) + skip('web', packages) + others };
+  const failed = { code: 1, err: `test: old: ${files} ${advice}test: web: ${packages} ${advice}`,
+    out: `old: FAIL\nweb: FAIL\n${others}` };
+  const areas = ['old', 'web', 'docs', 'new', 'art', 'bare'];
+  const says = (what, wanted) => assert.deepEqual([what, repo.test(areas)], [what, wanted]);
+  const origin = (commit) => repo.git('update-ref', 'refs/remotes/origin/trunk', commit);
+  repo.git('checkout', '-qb', 'trunk');
+  repo.put('new/x', '');
+  repo.git('add', '.');
+  repo.git('commit', '-qm', 'new');
+  repo.git('checkout', '-q', '--orphan', 'foreign');
+  repo.git('commit', '-qm', 'foreign');
+  repo.git('checkout', '-q', 'main');
+  repo.git('rm', '-qr', 'old');
+  fs.rmSync(path.join(repo.root, 'apps/package.json'));
+  says('no origin', skipped);
+  origin('foreign');
+  says('no common commit', skipped);
+  origin('trunk');
+  says('new was begun on the default branch after this branch had left it', failed);
+  repo.git('commit', '-qam', 'move');
+  says('the same after a commit', failed);
+  repo.put('.git/info/exclude', 'old/\n');
+  repo.put('old/[id]/cache', '');
+  says('only a file that git ignores is left in the old folder', failed);
+  origin('HEAD');
+  says('after a push to the default branch', skipped);
+});
+
+// Commands that write down who they are and how and where they are called. The global ones of npm and pip bring the command that
+// they install, uv and poetry a python3. A file poetry.toml stands for the setting that poetry works without an environment.
+// As with the real npm, npm ci has deleted the packages when it fails, but npm install leaves them and its own file as they are,
+// and the dry run of npm ci changes nothing.
 function fakeInstallers(repo, names) {
   fs.rmSync(path.join(repo.dir, 'bin'), { recursive: true, force: true });
   for (const name of names) {
-    repo.command(name, `echo "${name} $* in \${PWD##*/}" >> "$HOME/calls"
+    repo.command(name, `me="\${0#"$HOME"/}"
+      echo "\${me#bin/} $* in \${PWD##*/}" >> "$HOME/calls"
+      if [ "\${0##*/} $*" = "npm ci" ]; then rm -r node_modules 2>/dev/null; mkdir node_modules; fi
       if [ -f "$HOME/broken" ]; then echo "no network"; exit 1; fi
-      case "$*" in
-        "-c import pytest") exit 1 ;;
-        "install -g "*|"-m pip install uv") sed "s/${name}/\${!#}/" "$0" > "\${0%/*}/\${!#}"; chmod +x "\${0%/*}/\${!#}" ;;
-        install*|ci) mkdir node_modules ;;
+      bring() { mkdir -p "$1" && cp "$0" "$1/$2"; }
+      case "\${0##*/} $*" in
+        "python3 -c import pytest") exit 1 ;;
+        "npm install -g "*|"python3 -m pip install uv") bring "$HOME/bin" "\${!#}" ;;
+        "uv sync --all-packages") bring .venv/bin python3 ;;
+        "poetry install") [ -f poetry.toml ] || bring "$HOME/envs/\${PWD##*/}/bin" python3 ;;
+        "poetry env info --path") [ ! -f poetry.toml ] && echo "$HOME/envs/\${PWD##*/}" ;;
+        "npm ci"|"npm install"*) mkdir -p node_modules && touch node_modules/.package-lock.json ;;
       esac`);
   }
 }
 
 test('tools/test installs what the lock files ask for before it runs the test command', (t) => {
-  const repo = fixture(t, { 'web/a.ts': '', 'api/a.py': '', '.hack/areas.tsv': 'web\tweb/ api/a.py\techo tested >> "$HOME/calls"\n'
-    + 'py\tapi/\techo pytest >> "$HOME/calls"\nroute\t[id]/\ttrue\nsrc\tweb/src/ web/lib/\tnpm --prefix web test\n' });
-  // The names of files that are there, what the commands have to be, what else they need
+  const repo = fixture(t, { 'web/a.ts': '', 'api/a.py': '', 'workspace.json': '{"workspaces":["web"]}',
+    'workspace.yaml': 'packages: [web]\n',
+    '.hack/areas.tsv': 'web\tweb/ api/a.py\techo tested >> "$HOME/calls"\npy\tapi/\tpython3 -m pytest\n'
+      + 'route\t[id]/\tpython3 [id]/a.py\nsrc\tweb/src/ web/lib/\tnpm --prefix web test\n'
+      + 'both\tapi/ web/\tpython3 both.py\n' });
+  const log = () => fs.readFileSync(path.join(repo.dir, 'calls'), 'utf8').trimEnd().split('\n');
+  // The names of files that are there, what the commands have to be, what else they need. Each file is ten seconds newer than the
+  // one before it, and so is its folder. The name a->b is a link.
   const calls = (names, env, areas = ['web']) => {
     repo.git('clean', '-fdxq');
     fs.rmSync(path.join(repo.dir, 'calls'), { force: true });
-    for (const name of names.split(' ')) repo.put(name, '{}');
-    const result = repo.test(areas, { env });
-    return { ...result, calls: fs.readFileSync(path.join(repo.dir, 'calls'), 'utf8').trimEnd().split('\n') };
+    for (const [i, name] of names.split(' ').entries()) {
+      const [file, target] = name.split('->');
+      if (target) fs.symlinkSync(target, path.join(repo.root, file));
+      else repo.put(file, '{}');
+      for (const place of [file, path.dirname(file)]) fs.lutimesSync(path.join(repo.root, place), 1e9 + 10 * i, 1e9 + 10 * i);
+    }
+    return { ...repo.test(areas, { env }), calls: log() };
   };
   const CI = { CI: '1' };
+  const pnpm = 'pnpm install --frozen-lockfile --config.confirmModulesPurge=false';
+  const renew = ['npm ci --dry-run --ignore-scripts in clone', 'npm install --no-save in clone'];
   const rows = [
     ['package.json', {}, 'npm install --no-package-lock in clone'],
     ['package.json package-lock.json web/package.json', {}, 'npm ci in clone', 'npm install --no-package-lock in web'],
-    ['package.json npm-shrinkwrap.json node_modules/x', {}],
-    ['web/package.json web/pnpm-lock.yaml', {}, 'pnpm install --frozen-lockfile in web'],
+    ['package.json npm-shrinkwrap.json', {}, 'npm ci in clone'],
+    ['web/package.json web/pnpm-lock.yaml', {}, `${pnpm} in web`],
     ['package.json yarn.lock', {}, 'yarn install --frozen-lockfile in clone'],
     ['package.json yarn.lock .yarnrc.yml', {}, 'yarn install --immutable in clone'],
     ['package.json bun.lockb', {}, 'bun install --frozen-lockfile in clone'],
-    ['package.json pnpm-lock.yaml pnpm-workspace.yaml web/package.json', {}, 'pnpm install --frozen-lockfile in clone'],
-    ['web/uv.lock web/pyproject.toml api/poetry.lock', {}, 'uv sync in web', 'poetry install in api'],
+    // The root installs the packages of a workspace. That of pnpm needs no package.json, but both of its other files.
+    ['package.json->workspace.json package-lock.json web/package.json', {}, 'npm ci in clone'],
+    ['package.json pnpm-lock.yaml pnpm-workspace.yaml->workspace.yaml web/package.json', {}, `${pnpm} in clone`],
+    ['pnpm-lock.yaml pnpm-workspace.yaml->workspace.yaml web/package.json', {}, `${pnpm} in clone`],
+    ['pnpm-lock.yaml', {}],
+    ['pnpm-workspace.yaml', {}],
+    // pnpm also writes that file with settings only. Then the root does not install the folders below it.
+    ['pnpm-workspace.yaml web/package.json web/package-lock.json', {}, 'npm ci in web'],
+    ['web/uv.lock web/pyproject.toml api/poetry.lock', {}, 'uv sync --all-packages in web', 'poetry install in api',
+      'poetry env info --path in api'],
     ['requirements.txt web/pyproject.toml', {}],
     ['requirements.txt web/pyproject.toml', CI, 'python3 -m pip install -r requirements.txt in clone', 'python3 -m pip install -e . in web'],
     ['requirements.txt', { VIRTUAL_ENV: '/x' }, 'python3 -m pip install -r requirements.txt in clone'],
+    // Here packages are there. pnpm, yarn and bun find out by themselves whether they are old.
+    ['package.json pnpm-lock.yaml node_modules/x', {}, `${pnpm} in clone`],
+    ['package.json yarn.lock node_modules/x', {}, 'yarn install --frozen-lockfile in clone'],
+    ['package.json yarn.lock .yarnrc.yml node_modules/x', {}, 'yarn install --immutable in clone'],
+    ['package.json bun.lock node_modules/x', {}, 'bun install --frozen-lockfile in clone'],
+    ['package.json bun.lockb node_modules/x', {}, 'bun install --frozen-lockfile in clone'],
+    // Those of npm are old when the lock file is newer than the file that npm writes last, or when that file is missing.
+    ['package-lock.json node_modules/.package-lock.json package.json', {}],
+    ['package.json node_modules/.package-lock.json package-lock.json node_modules/x', {}, ...renew],
+    ['package.json node_modules/.package-lock.json npm-shrinkwrap.json node_modules/x', {}, ...renew],
+    ['package.json package-lock.json node_modules/x', {}, ...renew],
+    ['node_modules/.package-lock.json package.json', {}],
+    ['web/package.json web/package-lock.json web/node_modules/.package-lock.json', {}],
+    // Behind a link are the packages of another checkout, unless it leads nowhere.
+    ['package.json node_modules->web package-lock.json', {}],
+    ['package.json node_modules->web pnpm-lock.yaml', {}],
+    ['package.json node_modules->web yarn.lock', {}],
+    ['package.json node_modules->web bun.lock', {}],
+    ['web/package.json web/node_modules->../api web/package-lock.json', {}],
+    ['package.json node_modules->gone package-lock.json', {}, 'npm ci in clone'],
   ];
   fakeInstallers(repo, ['npm', 'pnpm', 'yarn', 'bun', 'uv', 'poetry', 'python3']);
   for (const [names, env, ...wanted] of rows) {
     const result = calls(names, env);
     assert.deepEqual([names, result.err, ...result.calls], [names, '', ...wanted, 'tested']);
   }
-  assert.deepEqual(calls('[id]/package.json i/package.json', {}, ['route']).calls, ['npm install --no-package-lock in [id]']);
-  // The packages of an area can also belong to a folder above it.
-  assert.deepEqual(calls('web/package.json web/uv.lock web/src/a.js', {}, ['src']).calls,
-    ['npm install --no-package-lock in web', 'uv sync in web', 'npm --prefix web test in clone']);
-  // Two areas share what is installed at the root.
-  assert.deepEqual(calls('package.json package-lock.json', {}, ['web', 'py']).calls, ['npm ci in clone', 'tested', 'pytest']);
+  const pytest = ['python3 -c import pytest in clone', 'python3 -m pip install pytest in clone'];
+  const others = [ // The same with the names of areas in front and with all commands behind.
+    ['route', '[id]/package.json i/package.json', {}, 'npm install --no-package-lock in [id]', 'python3 [id]/a.py in clone'],
+    // The packages of an area can also belong to a folder above it.
+    ['src', 'web/package.json web/uv.lock web/src/a.js', {}, 'npm install --no-package-lock in web',
+      'uv sync --all-packages in web', 'npm --prefix web test in clone'],
+    // That folder can be a workspace. A member has no lock file, and npm leaves it alone when it has packages.
+    ['src', 'web/pnpm-workspace.yaml web/pnpm-lock.yaml web/package.json web/src/node_modules/x web/src/package.json', {},
+      `${pnpm} in web`, 'npm --prefix web test in clone'],
+    // Two areas share what is installed at the root.
+    ['web py', 'package.json node_modules/.package-lock.json package-lock.json', {}, ...renew, 'tested',
+      'python3 -m pytest in clone'],
+    // What the first area has installed is not installed again for the second one, but its other folder is.
+    ['py both', 'api/uv.lock web/uv.lock', {}, 'uv sync --all-packages in api', 'clone/api/.venv/bin/python3 -m pytest in clone',
+      'uv sync --all-packages in web', 'clone/web/.venv/bin/python3 both.py in clone'],
+    // Only the test command gets the python3 of the nearest Python project.
+    ['py route', 'api/uv.lock [id]/a.py', {}, 'uv sync --all-packages in api', 'clone/api/.venv/bin/python3 -m pytest in clone',
+      'python3 [id]/a.py in clone'],
+    ['py', 'uv.lock api/poetry.lock', {}, 'uv sync --all-packages in clone', 'poetry install in api',
+      'poetry env info --path in api', 'envs/api/bin/python3 -m pytest in clone'],
+    ['py', 'api/poetry.lock api/poetry.toml', {}, 'poetry install in api', 'poetry env info --path in api',
+      'python3 -m pytest in clone'],
+    // A requirements.txt means the python3 of the machine, on a laptop too. A lock file in the same folder counts more.
+    ['py', 'uv.lock api/requirements.txt', CI, 'uv sync --all-packages in clone',
+      'python3 -m pip install -r requirements.txt in api', ...pytest, 'python3 -m pytest in clone'],
+    ['py', 'uv.lock api/requirements.txt', {}, 'uv sync --all-packages in clone', 'python3 -m pytest in clone'],
+    ['py', 'poetry.lock api/requirements.txt', {}, 'poetry install in clone', 'poetry env info --path in clone',
+      'python3 -m pytest in clone'],
+    ['py', 'api/requirements.txt api/uv.lock', {}, 'uv sync --all-packages in api',
+      'clone/api/.venv/bin/python3 -m pytest in clone'],
+    ['py', 'requirements.txt api/uv.lock', {}, 'uv sync --all-packages in api', 'clone/api/.venv/bin/python3 -m pytest in clone'],
+    ['py', 'api/requirements.txt api/poetry.lock', {}, 'poetry install in api', 'poetry env info --path in api',
+      'envs/api/bin/python3 -m pytest in clone'],
+    // A pyproject.toml without a lock file belongs to the project of uv or poetry in a folder above it.
+    ['py', 'uv.lock api/pyproject.toml', CI, 'uv sync --all-packages in clone', ...pytest,
+      'clone/./.venv/bin/python3 -m pytest in clone'],
+    ['py', 'poetry.lock api/pyproject.toml', CI, 'poetry install in clone', 'poetry env info --path in clone', ...pytest,
+      'envs/clone/bin/python3 -m pytest in clone'],
+    ['src', 'web/package.json web/uv.lock web/src/pyproject.toml', CI, 'npm install --no-package-lock in web',
+      'uv sync --all-packages in web', 'npm --prefix web test in clone'],
+    // The packages of a project beside it are in the python3 of the machine, so the command gets that one in both orders.
+    ['both', 'api/uv.lock web/pyproject.toml', CI, 'uv sync --all-packages in api', 'python3 -m pip install -e . in web',
+      'python3 both.py in clone'],
+    ['both', 'web/uv.lock api/requirements.txt', {}, 'uv sync --all-packages in web', 'python3 both.py in clone'],
+  ];
+  for (const [areas, names, env, ...wanted] of others) {
+    assert.deepEqual([names, ...calls(names, env, areas.split(' ')).calls], [names, ...wanted]);
+  }
   // In CI a missing package manager is installed too, and pytest when the command needs it.
   fakeInstallers(repo, ['npm', 'python3']);
   assert.deepEqual(calls('web/package.json web/pnpm-lock.yaml api/uv.lock', CI, ['web', 'py']).calls, [
-    'npm install -g pnpm in clone', 'pnpm install --frozen-lockfile in web', 'python3 -m pip install uv in clone', 'uv sync in api', 'tested',
-    'uv sync in api', 'python3 -c import pytest in clone', 'python3 -m pip install pytest in clone', 'pytest',
+    'npm install -g pnpm in clone', `${pnpm} in web`, 'python3 -m pip install uv in clone', 'uv sync --all-packages in api',
+    'tested', ...pytest, 'clone/api/.venv/bin/python3 -m pytest in clone',
   ]);
-  // The output of an install is shown when it fails, and then the test command does not run.
+  // The output of an install is shown when it fails, and then the test command does not run. The packages stay, and the next
+  // area and the next run try again.
+  const install = 'npm ci --dry-run --ignore-scripts && npm install --no-save';
+  const failed = `test: failed: (cd '.' && ${install})\nno network\n`;
   repo.put('../broken', '');
-  assert.deepEqual(calls('package.json package-lock.json', {}), { code: 1, out: '== web ==\nweb: FAIL\n',
-    err: "test: failed: (cd '.' && npm ci)\nno network\n", calls: ['npm ci in clone'] });
+  assert.deepEqual(calls('package.json node_modules/x node_modules/.package-lock.json package-lock.json', {}, ['web', 'web']),
+    { code: 1, out: '== web ==\nweb: FAIL\n'.repeat(2), err: failed.repeat(2), calls: Array(2).fill(renew[0]) });
+  assert.ok(fs.existsSync(path.join(repo.root, 'node_modules/x')));
+  fs.rmSync(path.join(repo.dir, 'broken'));
+  assert.deepEqual([repo.test(['web']).code, repo.test(['web']).code], [0, 0]);
+  assert.deepEqual(log(), [...Array(2).fill(renew[0]), ...renew, 'tested', 'tested']);
 });

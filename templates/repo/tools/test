@@ -44,18 +44,22 @@ with_parents() {
     awk -F/ '{ for (i = 1; i <= NF; i++) { dir = (i > 1 ? dir "/" : "") $i; if (!seen[dir]++) print dir } }'
 }
 
-# Prints why the area with test command $1 and directories $2 is not tested, or nothing.
+# Prints why the area with test command $1 and directories $2 is not tested, or nothing. Fails when what is missing was still
+# there at the commit where this branch left the default branch. Otherwise nothing would ever test a renamed folder again.
+# shellcheck disable=SC2086
 skip_reason() {
-  local dir
-  # shellcheck disable=SC2086
-  if [ -z "$(git --literal-pathspecs ls-files --cached --others --exclude-standard -- $2)" ]; then
-    echo 'no tracked files under area paths'
-  elif [[ "$1" =~ ^(npm|pnpm|yarn|bun)([[:space:]]|$) ]]; then
-    for dir in $(with_parents "$2"); do
-      if [ -f "$dir/package.json" ]; then return; fi
+  local file base files="$2" reason='no tracked files under area paths'
+  if [ -n "$(git --literal-pathspecs ls-files --cached --others --exclude-standard -- $files)" ]; then
+    if [[ ! "$1" =~ ^(npm|pnpm|yarn|bun)([[:space:]]|$) ]]; then return 0; fi
+    files="$(with_parents "$2" | sed 's|$|/package.json|')"
+    for file in $files; do
+      if [ -f "$file" ]; then return 0; fi
     done
-    echo 'no package.json in root or area directories'
+    reason='no package.json in root or area directories'
   fi
+  echo "$reason"
+  base="$(git merge-base "origin/$(hk_cfg DEFAULT_BRANCH main)" HEAD 2>/dev/null)" || return 0
+  [ "${1:-true}" = true ] || [ -z "$(git --literal-pathspecs ls-tree "$base" -- $files)" ] # without a test nothing is lost
 }
 
 # Runs command $2 in directory $1 and shows its output only when it fails.
@@ -70,34 +74,49 @@ quietly() {
   return "$status"
 }
 
-# Prints the command that installs the JavaScript packages of directory $1 when they are missing.
+# Prints the command that installs the JavaScript packages of directory $1. pnpm, yarn and bun always run, because they find out
+# by themselves what is old, but bun runs the scripts of the project even when nothing is to do. The setting lets pnpm rebuild
+# its folder without a question that nobody here can answer. npm asks the registry every time, so it only runs when the file that
+# it writes last is missing or older than its lock file. npm ci begins by deleting everything, so npm install renews packages
+# that are there. It also accepts a lock file that lacks a package, so the dry run of npm ci comes first and fails as in CI. The
+# scripts of the project wait for the real installation, because they can need a package that is new.
 js_command() {
-  if [ ! -f "$1/package.json" ] || [ -d "$1/node_modules" ]; then return; fi
-  if [ "$1" != . ]; then # the root installs the packages of a workspace
-    if [ -f pnpm-workspace.yaml ] || grep -qs '"workspaces"' package.json; then return; fi
-  fi
-  if [ -f "$1/pnpm-lock.yaml" ]; then echo 'pnpm install --frozen-lockfile'
+  local written="$1/node_modules/.package-lock.json"
+  if [ -L "$1/node_modules" ] && [ -d "$1/node_modules" ]; then return # behind the link are the packages of another checkout
+  elif [ "$1" != . ] && { grep -qs '^packages:' pnpm-workspace.yaml || grep -qs '"workspaces"' package.json; }; then
+    return # The root installs them. Without packages the file of pnpm only holds settings.
+  elif [ ! -f "$1/package.json" ] && { [ ! -f "$1/pnpm-workspace.yaml" ] || [ ! -f "$1/pnpm-lock.yaml" ]; }; then return
+  elif [ -f "$1/pnpm-lock.yaml" ]; then echo 'pnpm install --frozen-lockfile --config.confirmModulesPurge=false'
   elif [ -f "$1/yarn.lock" ] && [ -f "$1/.yarnrc.yml" ]; then echo 'yarn install --immutable'
   elif [ -f "$1/yarn.lock" ]; then echo 'yarn install --frozen-lockfile'
   elif [ -f "$1/bun.lock" ] || [ -f "$1/bun.lockb" ]; then echo 'bun install --frozen-lockfile'
-  elif [ -f "$1/package-lock.json" ] || [ -f "$1/npm-shrinkwrap.json" ]; then echo 'npm ci'
-  else echo 'npm install --no-package-lock'
+  elif [ "$1/package-lock.json" -nt "$written" ] || [ "$1/npm-shrinkwrap.json" -nt "$written" ]; then
+    if [ -d "$1/node_modules" ]; then echo 'npm ci --dry-run --ignore-scripts && npm install --no-save'; else echo 'npm ci'; fi
+  elif [ ! -d "$1/node_modules" ]; then echo 'npm install --no-package-lock'
   fi
 }
 
 # Prints the command that installs the Python packages of directory $1. pip never touches the Python of a person.
 py_command() {
-  if [ -f "$1/uv.lock" ]; then echo 'uv sync'
+  if [ -f "$1/uv.lock" ]; then echo 'uv sync --all-packages'
   elif [ -f "$1/poetry.lock" ]; then echo 'poetry install'
   elif [ -z "${CI:-}${VIRTUAL_ENV:-}" ]; then return
   elif [ -f "$1/requirements.txt" ]; then echo 'python3 -m pip install -r requirements.txt'
-  elif [ -f "$1/pyproject.toml" ]; then echo 'python3 -m pip install -e .'
+  elif [ -f "$1/pyproject.toml" ] && [ -z "$venv" ]; then echo 'python3 -m pip install -e .' # else it belongs to that project
   fi
 }
 
-# Installs what directory $1 needs, in CI also a missing package manager.
+# Tells whether directory $1 lies below directory $2.
+below() { [[ "$2" = . || "$1" = "$2"/* ]]; }
+
+# Installs what directory $1 needs, in CI also a missing package manager. Sets venv to the environment of its Python packages.
 install_dir() {
   local line tool
+  # Without a lock file beside it a requirements.txt means the Python of the machine, on a laptop too. So does a pyproject.toml,
+  # unless it lies in the project of uv or poetry.
+  if [ -f "$1/uv.lock" ] || [ -f "$1/poetry.lock" ]; then project="$1"
+  elif [ -f "$1/requirements.txt" ] || { [ -f "$1/pyproject.toml" ] && ! below "$1" "$project"; }; then venv="" machine="$1"
+  fi
   for line in "$(js_command "$1")" "$(py_command "$1")"; do
     if [ -z "$line" ]; then continue; fi
     tool="${line%% *}"
@@ -107,21 +126,31 @@ install_dir() {
         uv|poetry) quietly . "python3 -m pip install $tool" || return 1 ;;
       esac
     fi
-    quietly "$1" "$line" || return 1
+    if [[ "$ran" != *"|$1 $line|"* ]]; then # Areas can share a folder, and bun runs the scripts of the project every time.
+      quietly "$1" "$line" || return 1
+      ran="$ran|$1 $line|"
+    fi
+    case "$tool" in
+      uv) venv="$HK_ROOT/$1/.venv" ;;
+      poetry) venv="$(cd "$1" && poetry env info --path)" || venv="" ;; # it fails when poetry is set to work without one
+    esac
   done
 }
 
-# Installs what the directories $2 of an area need, then runs its test command $1.
+# Installs what the directories $2 of an area need, then runs its test command $1. The programs of the nearest Python project
+# come first in its PATH, because nobody has activated the environment that uv or poetry made. Only a folder beside that project
+# that uses the Python of the machine changes this, because its packages are missing in the environment.
 run_tests() {
-  local dir status=0
+  local dir venv="" project="" machine="" status=0
   for dir in $(with_parents "$2"); do
     install_dir "$dir" || status=1
   done
   if [ "$status" = 1 ]; then return 1; fi
+  if [ -n "$machine" ] && ! below "$project" "$machine"; then venv=""; fi
   if [ -n "${CI:-}" ] && [[ "$1" == *pytest* ]] && ! python3 -c 'import pytest' >/dev/null 2>&1; then
     quietly . 'python3 -m pip install pytest' || return 1
   fi
-  bash -c "$1" </dev/null
+  PATH="${venv:+$venv/bin:}$PATH" bash -c "$1" </dev/null
 }
 
 # Tests area $1 and says how it went.
@@ -133,8 +162,11 @@ test_area() {
   else
     command="$(hk_area_command "$1")"
     dirs="$(area_dirs "$1")"
-    reason="$(skip_reason "$command" "$dirs")"
-    if [ -n "$reason" ]; then
+    reason="$(skip_reason "$command" "$dirs")" || status=1
+    if [ "$status" = 1 ]; then
+      hk_warn "$1: $reason any more. If that is meant, change the area in PROJECT.md," \
+        "run npx team-repo-setup apply --repo OWNER/NAME and commit what it writes."
+    elif [ -n "$reason" ]; then
       echo "${GITHUB_ACTIONS:+::notice::}$1: skipped ($reason)"
     else
       echo "== $1 =="
@@ -146,7 +178,7 @@ test_area() {
 }
 
 if [[ "$1" = --all || "$1" = --changed ]] && [ ! -f "$HK_DIR/areas.tsv" ]; then hk_die ".hack/areas.tsv not found"; fi
-status=0
+status=0 ran="" # ran: the installations that this run has done
 case "$1" in
   --all)
     areas="$(all_areas)" || exit 1
