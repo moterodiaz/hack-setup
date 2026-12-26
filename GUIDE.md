@@ -34,7 +34,7 @@ The examples use a fictional team, Team Lantern, building "Pantry Pal" at a fict
 Each person runs a **worker**, their coding agent on one task in a git worktree. Beside it runs a **responder**, a loop that answers board posts from what the worker is doing. GitHub holds everything that is shared: issues are the backlog, one pinned issue is the message board, and Actions test, review, fix and merge.
 
 ```mermaid
-flowchart LR
+flowchart TD
   subgraph laptop["Each teammate's machine"]
     W["Worker: any coding agent in a worktree"]
     F["Status file, session log, inbox"]
@@ -248,17 +248,17 @@ sequenceDiagram
   participant Board as Message board
   participant Resp as Ben's responder
   participant Files as Ben's worktree
-  participant Model as Agent program, one run
+  participant Model as Agent program
   participant Worker as Ben's worker
-  Ada->>Board: [QUESTION] for Ben: which tile size does the map use?
+  Ada->>Board: Question for Ben: which tile size?
   Resp->>Board: reads new posts
-  Resp->>Files: status file, git state, end of the session log
+  Resp->>Files: status, git state, session log
   Resp->>Resp: removes secrets
   Resp->>Model: question and context
-  Model-->>Resp: answer, note for the worker, or "ask Ben"
-  Resp->>Files: note in the inbox, when the worker has to change something
+  Model-->>Resp: answer, note, or "ask Ben"
+  Resp->>Files: note for the worker, if it must act
   Resp->>Board: 256 px, see web/map/tiles.ts
-  Worker->>Files: tools/board unread shows the note
+  Worker->>Files: reads the note
 ```
 
 - Context is `.hack/status.md` of the three worktrees that changed last, the git state and the end of `.hack/session.log` of the newest one, the end of the inbox, the output of any executable in `.hack/adapters/` of the main checkout, and of `CONTEXT_CMD`.
@@ -291,7 +291,7 @@ flowchart TD
   M --> PM["Close the task, unblock others, post on the board"]
 ```
 
-**Tests.** `hack-ci` merges the pull request with the default branch, installs packages from the lock files, and runs the commands of the areas it touches. The result is one commit status, `ci`, and that is the only required check. Your own workflows count too: the bot tries to fix what they find, and nothing merges while one of them fails or runs. When one of them ends, the pipeline looks at the pull request again. A check of another service counts when branch protection requires it: the merge waits for it. Files in Git LFS stay pointers in these jobs, so a test that needs the real file has to download it.
+**Tests.** `hack-ci` merges the pull request with the default branch, installs packages from the lock files, and runs the commands of the areas it touches. Below a `uv.lock` or `poetry.lock` they run in the environment of that project, so `pytest` has to be one of its packages. A folder with a `requirements.txt` uses the Python of the machine. An area without files is skipped until somebody begins it. A pull request that takes away the last files of an area fails, because nothing would test that area any more. Only an area whose command is `true` may lose them. If that is meant, change or remove the area in `PROJECT.md`, run `apply` and commit what it writes. The result is one commit status, `ci`, and that is the only required check. Your own workflows count too: the bot tries to fix what they find, and nothing merges while one of them fails or runs. When one of them ends, the pipeline looks at the pull request again. A check of another service counts when branch protection requires it: the merge waits for it. Files in Git LFS stay pointers in these jobs, so a test that needs the real file has to download it.
 
 **Review.** Claude reads the diff, the task and its acceptance check, and reports at most five things that must be fixed before the merge. It does not comment on style. Each push is reviewed. After a push that leaves the changed files as they were, such as a merge of a default branch that moved on in other files, the earlier review is carried over. To overrule a finding, answer with the reason and resolve the thread; the next review gets your answer to read. An approval by a person with write access counts as the review of that commit. "Request changes" by a person stops the merge until that person approves or the review is dismissed.
 
@@ -299,7 +299,7 @@ flowchart TD
 
 **Your own workflows after a fix.** GitHub starts no workflow after a push with the token of a job. hack-setup starts its tests and the review itself. Your workflows for pull requests are held until a person releases them on the pull request page. Those that listen only to `push` do not run at all, so a person is asked to look at the fix and approve the pull request. With the secret `BOT_PUSH_TOKEN` all of them start by themselves.
 
-**Merging.** Pull requests merge one at a time. One that was tested before the latest merge is tested again with it, so two changes that pass alone and fail together do not both land. Four pull requests that are ready together take seven test runs. When two of them change the same lines, the first one merges, and the fix bot merges the default branch into the other and resolves the conflict. With `Fixer: none` its author does that. The merge names the exact commit that was tested. If someone pushed in between, GitHub refuses and the pull request goes through the steps again.
+**Merging.** Pull requests merge one at a time. One that was tested before the latest merge is tested again with it, so two changes that pass alone and fail together do not both land. Four pull requests that are ready together take seven test runs. When two of them change the same lines, the first one merges, and the fix bot merges the default branch into the other and resolves the conflict. With `Fixer: none` its author does that. The merge names the exact commit that was tested. If someone pushed in between, GitHub refuses and the pull request goes through the steps again. The merge cannot name the commit of the default branch as well, because GitHub has no such condition. So if you merge by hand in the same second, the two were not tested together. A merge by hand skips the new test in any case.
 
 **needs-human.** It comes with one comment that says what is wrong and where. Answer in the open threads or resolve them, push a fix, approve the pull request or remove the label, and the bots go on with fresh attempts. When the comment says to merge the pull request yourself (a fork, an author outside the team, more than 100 comments, checks or threads), do that. The bots set this label and take it off again. To stop them yourself, use `pause`.
 
@@ -494,7 +494,7 @@ The commands of `npx team-repo-setup` are in the [README](README.md#commands). W
 | `tools/board post "text"` | Post with your tag |
 | `tools/board read [-n N]` | The last N posts |
 | `tools/wt N-slug`, `list`, `rm N-slug` | Path of a task's worktree (created if needed), list, remove |
-| `tools/test --changed`, `--all`, `AREA` | Install packages and run the tests of areas |
+| `tools/test --changed`, `--all`, `AREA` | Install what the lock files ask for and run the tests of areas |
 
 ### The workflows
 

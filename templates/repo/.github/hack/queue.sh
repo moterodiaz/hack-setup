@@ -10,6 +10,9 @@ HK_PROG=queue
 # the repository is the reason (HTTP 4..) and refuses twice, the second time with the token of the job. After a push (409) the
 # next round has begun. When GitHub is busy, down or cannot be reached, or a required check has not reported yet, the sweeper
 # tries again.
+# GitHub takes only the commit of the pull request as a condition here, not the default branch, so a merge by hand in the second
+# between pr_verdict and this call goes unnoticed, as it skips the queue anyway. "Require branches to be up to date" would prevent
+# that, but it is off on purpose, because it blocks every other pull request after each merge.
 merge() {
   local n="$1" path="repos/$REPO/pulls/$1/merge" token refusal
   for token in "${MERGE_TOKEN:-${GH_TOKEN:-}}" "${GH_TOKEN:-}"; do
